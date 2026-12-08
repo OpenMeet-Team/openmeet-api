@@ -792,7 +792,12 @@ export class EventIntegrationService {
           existingEvent.lon = coords.lon;
         }
       }
-      if (eventData.location.url) {
+      // Our published records carry no online link, only the event page URL.
+      // Don't let that overwrite the stored link.
+      if (
+        eventData.location.url &&
+        !eventData.location.url.includes(`/events/${existingEvent.slug}`)
+      ) {
         existingEvent.locationOnline = eventData.location.url;
       }
     }

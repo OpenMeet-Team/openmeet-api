@@ -1049,31 +1049,10 @@ describe('BlueskyService', () => {
       // Act
       await service.createEventRecord(event, did, handle, tenantId);
 
-      // Assert - verify the URI location uses correct ATProto schema
-      expect(
-        mockAgentImplementation.com.atproto.repo.putRecord,
-      ).toHaveBeenCalledWith(
-        expect.objectContaining({
-          record: expect.objectContaining({
-            locations: expect.arrayContaining([
-              expect.objectContaining({
-                $type: 'community.lexicon.calendar.event#uri',
-                uri: 'https://zoom.us/j/123456789',
-                name: 'Online Meeting Link',
-              }),
-            ]),
-          }),
-        }),
-      );
-
-      // Verify incorrect field is NOT used
-      const putRecordCall =
+      // Assert
+      const { record } =
         mockAgentImplementation.com.atproto.repo.putRecord.mock.calls[0][0];
-      const uriLocation = putRecordCall.record.locations.find(
-        (loc: Record<string, unknown>) =>
-          loc.$type === 'community.lexicon.calendar.event#uri',
-      );
-      expect(uriLocation).not.toHaveProperty('type');
+      expect(JSON.stringify(record)).not.toContain('zoom.us');
     });
 
     it('should include both geo and URI locations for hybrid events with correct schema', async () => {
@@ -1109,7 +1088,7 @@ describe('BlueskyService', () => {
         mockAgentImplementation.com.atproto.repo.putRecord.mock.calls[0][0];
       const locations = putRecordCall.record.locations;
 
-      expect(locations).toHaveLength(2);
+      expect(locations).toHaveLength(1);
 
       // Check geo location
       const geoLocation = locations.find(
@@ -1124,17 +1103,9 @@ describe('BlueskyService', () => {
         source: 'net.openmeet',
       });
 
-      // Check URI location
-      const uriLocation = locations.find(
-        (loc: Record<string, unknown>) =>
-          loc.$type === 'community.lexicon.calendar.event#uri',
+      expect(JSON.stringify(putRecordCall.record)).not.toContain(
+        'meet.google.com',
       );
-      expect(uriLocation).toEqual({
-        $type: 'community.lexicon.calendar.event#uri',
-        uri: 'https://meet.google.com/abc-defg-hij',
-        name: 'Online Meeting Link',
-        source: 'net.openmeet',
-      });
     });
 
     it('should serialize Date objects to ISO strings for startsAt, endsAt, and createdAt', async () => {
@@ -1681,8 +1652,7 @@ describe('BlueskyService', () => {
       );
     });
 
-    // Bug 2: locationOnline should be normalized to include protocol
-    it('should normalize locationOnline to include https:// protocol in uris array', async () => {
+    it('should not publish the online link', async () => {
       // Arrange - event with locationOnline missing protocol
       const event = {
         name: 'Test Event Online',
@@ -1703,45 +1673,10 @@ describe('BlueskyService', () => {
       // Act
       await service.createEventRecord(event, did, handle, tenantId);
 
-      // Assert - the online meeting link in uris should have https:// prefix
-      const putRecordCall =
+      // Assert
+      const { record } =
         mockAgentImplementation.com.atproto.repo.putRecord.mock.calls[0][0];
-      const onlineUri = putRecordCall.record.uris.find(
-        (u: any) => u.name === 'Online Meeting Link',
-      );
-      expect(onlineUri).toBeDefined();
-      expect(onlineUri.uri).toBe('https://npmx.dev');
-    });
-
-    it('should not double-prefix locationOnline that already has https://', async () => {
-      // Arrange - event with locationOnline that already has protocol
-      const event = {
-        name: 'Test Event Online',
-        description: 'Test Description',
-        startDate: new Date('2023-12-01T12:00:00Z'),
-        endDate: new Date('2023-12-01T14:00:00Z'),
-        type: EventType.Online,
-        status: EventStatus.Published,
-        createdAt: new Date('2023-11-01T00:00:00Z'),
-        slug: 'test-event-online-withproto',
-        locationOnline: 'https://zoom.us/j/123',
-      } as EventEntity;
-
-      const did = 'test-did';
-      const handle = 'test.handle';
-      const tenantId = 'test-tenant';
-
-      // Act
-      await service.createEventRecord(event, did, handle, tenantId);
-
-      // Assert - should not double-prefix
-      const putRecordCall =
-        mockAgentImplementation.com.atproto.repo.putRecord.mock.calls[0][0];
-      const onlineUri = putRecordCall.record.uris.find(
-        (u: any) => u.name === 'Online Meeting Link',
-      );
-      expect(onlineUri).toBeDefined();
-      expect(onlineUri.uri).toBe('https://zoom.us/j/123');
+      expect(JSON.stringify(record)).not.toContain('npmx.dev');
     });
 
     // Bug 3: null values should be stripped from the record
@@ -1800,41 +1735,6 @@ describe('BlueskyService', () => {
         mockAgentImplementation.com.atproto.repo.putRecord.mock.calls[0][0];
       const record = putRecordCall.record;
       expect(record).not.toHaveProperty('description');
-    });
-
-    // Bug 4: Online location URI in locations array should also be normalized
-    it('should normalize locationOnline URI in the locations array', async () => {
-      // Arrange - event with locationOnline missing protocol
-      const event = {
-        name: 'Test Hybrid Event No Proto',
-        description: 'Test Description',
-        startDate: new Date('2023-12-01T12:00:00Z'),
-        endDate: new Date('2023-12-01T14:00:00Z'),
-        type: EventType.Hybrid,
-        status: EventStatus.Published,
-        createdAt: new Date('2023-11-01T00:00:00Z'),
-        slug: 'test-hybrid-noproto',
-        location: 'Conference Center',
-        lat: 51.5074,
-        lon: -0.1278,
-        locationOnline: 'meet.example.com/room',
-      } as EventEntity;
-
-      const did = 'test-did';
-      const handle = 'test.handle';
-      const tenantId = 'test-tenant';
-
-      // Act
-      await service.createEventRecord(event, did, handle, tenantId);
-
-      // Assert - the locations array URI entry should have the protocol
-      const putRecordCall =
-        mockAgentImplementation.com.atproto.repo.putRecord.mock.calls[0][0];
-      const uriLocation = putRecordCall.record.locations.find(
-        (loc: any) => loc.$type === 'community.lexicon.calendar.event#uri',
-      );
-      expect(uriLocation).toBeDefined();
-      expect(uriLocation.uri).toBe('https://meet.example.com/room');
     });
 
     // Bug 5: sourceData.rkey should be validated as a TID
