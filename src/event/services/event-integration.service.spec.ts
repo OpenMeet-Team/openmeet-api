@@ -19,7 +19,7 @@ import { Counter, Histogram } from 'prom-client';
 import { BlueskyIdService } from '../../bluesky/bluesky-id.service';
 import { FileService } from '../../file/file.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import axios from 'axios';
+import { IntegrationGeocodingService } from './integration-geocoding.service';
 
 // Add constants for metrics tokens
 const PROM_METRIC_EVENT_INTEGRATION_PROCESSED_TOTAL =
@@ -39,6 +39,7 @@ describe('EventIntegrationService', () => {
   let shadowAccountService: jest.Mocked<ShadowAccountService>;
   let eventRepository: jest.Mocked<Repository<EventEntity>>;
   let fileService: jest.Mocked<FileService>;
+  let integrationGeocoding: { enqueue: jest.Mock };
 
   // Mock Prometheus metrics
   let processedCounter: jest.Mocked<Counter<string>>;
@@ -116,6 +117,8 @@ describe('EventIntegrationService', () => {
     fileService = {
       findById: jest.fn(),
     } as any;
+
+    integrationGeocoding = { enqueue: jest.fn() };
 
     // Setup Prometheus metrics mocks
     processedCounter = {
@@ -232,6 +235,10 @@ describe('EventIntegrationService', () => {
           useValue: {
             emit: jest.fn(),
           },
+        },
+        {
+          provide: IntegrationGeocodingService,
+          useValue: integrationGeocoding,
         },
         {
           provide: BlueskyIdService,
@@ -450,11 +457,8 @@ describe('EventIntegrationService', () => {
       },
     };
 
-    it('should persist the row before the geocoder runs, then apply lat/lon via a targeted update', async () => {
+    it('should persist the row, then queue geocoding instead of awaiting it', async () => {
       eventQueryService.findBySourceAttributes.mockResolvedValue([]);
-      const geocodeSpy = jest
-        .spyOn(service as any, 'geocodeAddress')
-        .mockResolvedValue({ lat: 38.25, lon: -85.76 });
 
       const result = await service.processExternalEvent(
         eventWithAddressOnly,
@@ -462,26 +466,26 @@ describe('EventIntegrationService', () => {
       );
 
       expect(eventRepository.save).toHaveBeenCalledTimes(1);
-      expect(geocodeSpy).toHaveBeenCalledTimes(1);
+      expect(integrationGeocoding.enqueue).toHaveBeenCalledTimes(1);
+      expect(integrationGeocoding.enqueue).toHaveBeenCalledWith({
+        tenantId: 'tenant1',
+        eventId: 2,
+        address: '123 Main St, Louisville, KY',
+      });
       expect(eventRepository.save.mock.invocationCallOrder[0]).toBeLessThan(
-        geocodeSpy.mock.invocationCallOrder[0],
+        integrationGeocoding.enqueue.mock.invocationCallOrder[0],
       );
 
       const savedEntity = eventRepository.save.mock.calls[0][0] as any;
       expect(savedEntity.lat).toBeUndefined();
       expect(savedEntity.lon).toBeUndefined();
-
-      expect(eventRepository.update).toHaveBeenCalledWith(2, {
-        lat: 38.25,
-        lon: -85.76,
-      });
-      expect(result.lat).toBe(38.25);
-      expect(result.lon).toBe(-85.76);
+      // Coordinates arrive later, from the worker, not in this request
+      expect(eventRepository.update).not.toHaveBeenCalled();
+      expect(result.lat).toBeUndefined();
     });
 
-    it('should not geocode when coordinates are provided', async () => {
+    it('should not queue geocoding when coordinates are provided', async () => {
       eventQueryService.findBySourceAttributes.mockResolvedValue([]);
-      const geocodeSpy = jest.spyOn(service as any, 'geocodeAddress');
 
       const eventWithCoords: ExternalEventDto = {
         ...mockEventDto,
@@ -492,101 +496,32 @@ describe('EventIntegrationService', () => {
         },
       };
 
-      await service.processExternalEvent(eventWithCoords, 'tenant1');
-
-      expect(geocodeSpy).not.toHaveBeenCalled();
-      expect(eventRepository.update).not.toHaveBeenCalled();
-    });
-
-    it('should still save the row when the geocoder returns null', async () => {
-      eventQueryService.findBySourceAttributes.mockResolvedValue([]);
-      jest.spyOn(service as any, 'geocodeAddress').mockResolvedValue(null);
-      const emitter = module.get(EventEmitter2);
-
       const result = await service.processExternalEvent(
-        eventWithAddressOnly,
+        eventWithCoords,
         'tenant1',
       );
 
-      expect(eventRepository.save).toHaveBeenCalledTimes(1);
-      expect(eventRepository.update).not.toHaveBeenCalled();
-      expect(result.lat).toBeUndefined();
-      expect(result.lon).toBeUndefined();
-      expect(emitter.emit).toHaveBeenCalledWith(
-        'event.ingested',
-        expect.objectContaining({ eventId: 2 }),
-      );
+      expect(integrationGeocoding.enqueue).not.toHaveBeenCalled();
+      expect(result.lat).toBe(40.7128);
+      expect(result.lon).toBe(-74.006);
     });
 
-    it('should still emit event.ingested when the geocode follow-up update fails', async () => {
-      // The row is already committed by the time the follow-up update runs; a
-      // failure there must not strand the event without its creation emit —
-      // the retry path only emits event.ingested.updated, whose listener
-      // never creates the missing creation activity.
+    it('should emit event.ingested without waiting on geocoding', async () => {
       eventQueryService.findBySourceAttributes.mockResolvedValue([]);
-      jest
-        .spyOn(service as any, 'geocodeAddress')
-        .mockResolvedValue({ lat: 38.25, lon: -85.76 });
-      eventRepository.update.mockRejectedValue(new Error('connection reset'));
       const emitter = module.get(EventEmitter2);
-
-      const result = await service.processExternalEvent(
-        eventWithAddressOnly,
-        'tenant1',
-      );
-
-      expect(result.lat).toBeUndefined();
-      expect(result.lon).toBeUndefined();
-      expect(emitter.emit).toHaveBeenCalledWith(
-        'event.ingested',
-        expect.objectContaining({ eventId: 2 }),
-      );
-    });
-
-    it('should keep geocoding out of the residual find-to-insert window (measured)', async () => {
-      // The race window is the gap between find-by-sourceId resolving empty
-      // and the INSERT. It used to include the geocoder's 1.1-3.3s of
-      // rate-limit sleep; now it should only contain handleEventCreator's
-      // I/O (simulated at 25ms here) plus sub-ms bookkeeping.
-      const simulatedCreatorIoMs = 25;
-      let findResolvedAt = 0;
-      let saveCalledAt = 0;
-
-      eventQueryService.findBySourceAttributes.mockImplementation(() => {
-        findResolvedAt = performance.now();
-        return Promise.resolve([]);
-      });
-      shadowAccountService.findOrCreateShadowAccount.mockImplementation(
-        async () => {
-          await new Promise((resolve) =>
-            setTimeout(resolve, simulatedCreatorIoMs),
-          );
-          return mockUser;
-        },
-      );
-      eventRepository.save.mockImplementation((entity: any) => {
-        saveCalledAt = performance.now();
-        return Promise.resolve({ ...entity, id: 2 });
-      });
-      const geocodeSpy = jest
-        .spyOn(service as any, 'geocodeAddress')
-        .mockResolvedValue({ lat: 38.25, lon: -85.76 });
 
       await service.processExternalEvent(eventWithAddressOnly, 'tenant1');
 
-      const residualMs = saveCalledAt - findResolvedAt;
-      const overheadMs = residualMs - simulatedCreatorIoMs;
-      console.info(
-        `[AC2] residual find->insert window: ${residualMs.toFixed(1)}ms total, ` +
-          `${overheadMs.toFixed(1)}ms beyond the simulated ${simulatedCreatorIoMs}ms handleEventCreator I/O`,
+      expect(emitter.emit).toHaveBeenCalledWith(
+        'event.ingested',
+        expect.objectContaining({ eventId: 2 }),
       );
-      expect(geocodeSpy.mock.invocationCallOrder[0]).toBeGreaterThan(
-        eventRepository.save.mock.invocationCallOrder[0],
-      );
-      expect(residualMs).toBeGreaterThanOrEqual(simulatedCreatorIoMs - 1);
+      expect(
+        integrationGeocoding.enqueue.mock.invocationCallOrder[0],
+      ).toBeLessThan((emitter.emit as jest.Mock).mock.invocationCallOrder[0]);
     });
 
-    it('should not re-geocode an update whose address is unchanged and already geocoded', async () => {
+    it('should not queue geocoding for an update whose address is unchanged and already geocoded', async () => {
       eventQueryService.findBySourceAttributes.mockResolvedValue([
         {
           ...mockExistingEvent,
@@ -595,21 +530,18 @@ describe('EventIntegrationService', () => {
           lon: -85.76,
         } as unknown as EventEntity,
       ]);
-      const geocodeSpy = jest
-        .spyOn(service as any, 'geocodeAddress')
-        .mockResolvedValue(null);
 
       const result = await service.processExternalEvent(
         eventWithAddressOnly,
         'tenant1',
       );
 
-      expect(geocodeSpy).not.toHaveBeenCalled();
+      expect(integrationGeocoding.enqueue).not.toHaveBeenCalled();
       expect(result.lat).toBe(38.25);
       expect(result.lon).toBe(-85.76);
     });
 
-    it('should geocode an update whose address changed', async () => {
+    it('should queue geocoding after saving an update whose address changed', async () => {
       eventQueryService.findBySourceAttributes.mockResolvedValue([
         {
           ...mockExistingEvent,
@@ -618,34 +550,65 @@ describe('EventIntegrationService', () => {
           lon: -84.5,
         } as unknown as EventEntity,
       ]);
-      const geocodeSpy = jest
-        .spyOn(service as any, 'geocodeAddress')
-        .mockResolvedValue({ lat: 38.25, lon: -85.76 });
 
       const result = await service.processExternalEvent(
         eventWithAddressOnly,
         'tenant1',
       );
 
-      expect(geocodeSpy).toHaveBeenCalledWith('123 Main St, Louisville, KY');
-      expect(result.lat).toBe(38.25);
+      expect(integrationGeocoding.enqueue).toHaveBeenCalledWith({
+        tenantId: 'tenant1',
+        eventId: mockExistingEvent.id,
+        address: '123 Main St, Louisville, KY',
+      });
+      expect(eventRepository.save.mock.invocationCallOrder[0]).toBeLessThan(
+        integrationGeocoding.enqueue.mock.invocationCallOrder[0],
+      );
+      expect(result.location).toBe('123 Main St, Louisville, KY');
+      // The old address's coordinates must not stay on the new address
+      const saved = eventRepository.save.mock.calls[0][0] as any;
+      expect(saved.lat).toBeNull();
+      expect(saved.lon).toBeNull();
     });
 
-    it('should stop at the first 429 instead of retrying shorter addresses', async () => {
-      const getSpy = jest.spyOn(axios, 'get').mockRejectedValue(
-        Object.assign(new Error('Request failed with status code 429'), {
-          isAxiosError: true,
-          response: { status: 429 },
-        }),
+    it('should keep coordinates supplied with a changed address', async () => {
+      eventQueryService.findBySourceAttributes.mockResolvedValue([
+        {
+          ...mockExistingEvent,
+          location: '1 Old Rd, Lexington, KY',
+          lat: 38.04,
+          lon: -84.5,
+        } as unknown as EventEntity,
+      ]);
+
+      const result = await service.processExternalEvent(
+        {
+          ...mockEventDto,
+          location: {
+            description: '123 Main St, Louisville, KY',
+            lat: 38.25,
+            lon: -85.76,
+          },
+        },
+        'tenant1',
       );
 
-      const coords = await (service as any).geocodeAddress(
-        'Boulder, Boulder, CO, US',
-      );
+      expect(integrationGeocoding.enqueue).not.toHaveBeenCalled();
+      expect(result.lat).toBe(38.25);
+      expect(result.lon).toBe(-85.76);
+    });
 
-      expect(coords).toBeNull();
-      expect(getSpy).toHaveBeenCalledTimes(1);
-      getSpy.mockRestore();
+    it('should queue geocoding for an update whose address is unchanged but never geocoded', async () => {
+      eventQueryService.findBySourceAttributes.mockResolvedValue([
+        {
+          ...mockExistingEvent,
+          location: '123 Main St, Louisville, KY',
+        } as unknown as EventEntity,
+      ]);
+
+      await service.processExternalEvent(eventWithAddressOnly, 'tenant1');
+
+      expect(integrationGeocoding.enqueue).toHaveBeenCalledTimes(1);
     });
   });
 
