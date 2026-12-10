@@ -672,10 +672,11 @@ export class EventIntegrationService {
     if (eventData.location) {
       // A re-sent record with the same address keeps its stored coordinates;
       // geocoding it again on every update is what got us 429'd by Nominatim
+      const addressChanged =
+        !!eventData.location.description &&
+        eventData.location.description !== existingEvent.location;
       const alreadyGeocoded =
-        eventData.location.description === existingEvent.location &&
-        !!existingEvent.lat &&
-        !!existingEvent.lon;
+        !addressChanged && !!existingEvent.lat && !!existingEvent.lon;
       if (eventData.location.description) {
         existingEvent.location = eventData.location.description;
       }
@@ -684,7 +685,13 @@ export class EventIntegrationService {
         existingEvent.lon = eventData.location.lon;
       } else if (eventData.location.description && !alreadyGeocoded) {
         // Description but no coordinates: queue geocoding once the update is
-        // saved (see createNewEvent)
+        // saved (see createNewEvent). The old address's coordinates would
+        // otherwise pin the event in the wrong place until the worker runs,
+        // or for good if the new address doesn't geocode.
+        if (addressChanged) {
+          existingEvent.lat = null as unknown as number;
+          existingEvent.lon = null as unknown as number;
+        }
         addressToGeocode = eventData.location.description;
       }
       if (eventData.location.url) {

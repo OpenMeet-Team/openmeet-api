@@ -565,6 +565,37 @@ describe('EventIntegrationService', () => {
         integrationGeocoding.enqueue.mock.invocationCallOrder[0],
       );
       expect(result.location).toBe('123 Main St, Louisville, KY');
+      // The old address's coordinates must not stay on the new address
+      const saved = eventRepository.save.mock.calls[0][0] as any;
+      expect(saved.lat).toBeNull();
+      expect(saved.lon).toBeNull();
+    });
+
+    it('should keep coordinates supplied with a changed address', async () => {
+      eventQueryService.findBySourceAttributes.mockResolvedValue([
+        {
+          ...mockExistingEvent,
+          location: '1 Old Rd, Lexington, KY',
+          lat: 38.04,
+          lon: -84.5,
+        } as unknown as EventEntity,
+      ]);
+
+      const result = await service.processExternalEvent(
+        {
+          ...mockEventDto,
+          location: {
+            description: '123 Main St, Louisville, KY',
+            lat: 38.25,
+            lon: -85.76,
+          },
+        },
+        'tenant1',
+      );
+
+      expect(integrationGeocoding.enqueue).not.toHaveBeenCalled();
+      expect(result.lat).toBe(38.25);
+      expect(result.lon).toBe(-85.76);
     });
 
     it('should queue geocoding for an update whose address is unchanged but never geocoded', async () => {

@@ -25,14 +25,16 @@ type CachedResult = Coords | { miss: true };
  *
  * - One job at a time per pod, and at most one Nominatim request per
  *   MIN_INTERVAL_MS across all pods (a Redis slot key), per Nominatim's
- *   1 req/s usage policy. Falls back to per-pod spacing if Redis is down.
+ *   1 req/s usage policy. Falls back to per-pod spacing if Redis is down or
+ *   unhealthy (so N pods then send up to N req/s).
  * - Definitive outcomes are cached in Redis by normalized address, misses
  *   included, so a recurring address never walks the retry chain twice.
  *   Transient failures (429, timeout, 5xx, network) are not cached.
  * - Pending jobs are keyed by tenant+event: a second enqueue for the same
  *   event replaces the address rather than adding a job.
- * - The queue is in memory and bounded. Jobs pending at shutdown are lost;
- *   the event's next update re-enqueues it (no coordinates are stored yet).
+ * - The queue is in memory and bounded. Jobs dropped when full or pending at
+ *   shutdown are lost: the event stays without coordinates until a later
+ *   update re-sends it. Nothing sweeps for those yet.
  */
 @Injectable()
 export class IntegrationGeocodingService implements OnModuleDestroy {
@@ -43,9 +45,16 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
   static readonly MAX_PENDING = 1000;
   static readonly HIT_TTL_SECONDS = 30 * 24 * 60 * 60;
   static readonly MISS_TTL_SECONDS = 24 * 60 * 60;
-  /** Give up on the shared slot after this long and use local spacing. */
-  static readonly SLOT_WAIT_LIMIT_MS = 30_000;
   static readonly SLOT_POLL_MS = 200;
+  /**
+   * Slot attempts before treating Redis as unhealthy (~5s of polling: a
+   * healthy holder releases within MIN_INTERVAL_MS, two pods within ~2.2s).
+   */
+  static readonly SLOT_MAX_ATTEMPTS = 25;
+  /** Per-attempt cap: redis v4 queues commands while reconnecting. */
+  static readonly SLOT_CALL_TIMEOUT_MS = 1000;
+  /** After a failed slot wait, use per-pod spacing alone for this long. */
+  static readonly SLOT_BYPASS_MS = 60_000;
   static readonly SLOT_KEY = 'geocode:nominatim:slot';
   static readonly CACHE_PREFIX = 'geocode:v1:';
 
@@ -54,6 +63,7 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
   private drainPromise: Promise<void> = Promise.resolve();
   private stopped = false;
   private lastLocalRequestAt = 0;
+  private slotBypassUntil = 0;
 
   constructor(
     private readonly tenantService: TenantConnectionService,
@@ -66,8 +76,7 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
    */
   enqueue(job: GeocodeJob): void {
     try {
-      const address = job.address?.trim();
-      if (this.stopped || !address) return;
+      if (this.stopped || !job.address?.trim()) return;
 
       const key = `${job.tenantId}:${job.eventId}`;
       if (
@@ -79,7 +88,9 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
         );
         return;
       }
-      this.pending.set(key, { ...job, address });
+      // The address is kept exactly as stored in event.location: it guards
+      // the final UPDATE, which must match the column byte for byte.
+      this.pending.set(key, { ...job });
 
       if (!this.draining) {
         this.draining = true;
@@ -202,7 +213,7 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
       await this.waitForSlot();
       this.logger.debug(`Attempting to geocode: ${current}`);
 
-      let data: Array<{ lat: string; lon: string }>;
+      let data: unknown;
       try {
         const response = await axios.get(
           `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(current)}&format=json&limit=1`,
@@ -217,9 +228,18 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
         return { coords: null, definitive: false };
       }
 
-      if (Array.isArray(data) && data.length > 0) {
-        const lat = parseFloat(data[0].lat);
-        const lon = parseFloat(data[0].lon);
+      if (!Array.isArray(data)) {
+        // A 200 that isn't Nominatim's JSON array (block or proxy page) says
+        // nothing about the address: treat it like an error, don't cache.
+        this.logger.warn(
+          `Unexpected geocoding response for "${current}"; not caching`,
+        );
+        return { coords: null, definitive: false };
+      }
+
+      if (data.length > 0) {
+        const lat = parseFloat(data[0]?.lat);
+        const lon = parseFloat(data[0]?.lon);
         if (Number.isFinite(lat) && Number.isFinite(lon)) {
           this.logger.debug(
             `Successfully geocoded "${current}" to lat: ${lat}, lon: ${lon}`,
@@ -247,7 +267,10 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
    * Wait for the right to send one Nominatim request. The shared slot is a
    * Redis key set with NX and a MIN_INTERVAL_MS expiry and never released,
    * so across all pods at most one holder exists per interval. Local spacing
-   * applies too, and alone when Redis is unavailable.
+   * applies too, and alone when Redis is unavailable. A Redis that is
+   * connected but failing (acquireLock swallows errors and returns false) or
+   * hanging costs at most SLOT_MAX_ATTEMPTS polls, then is bypassed for
+   * SLOT_BYPASS_MS.
    */
   private async waitForSlot(): Promise<void> {
     const sinceLast = Date.now() - this.lastLocalRequestAt;
@@ -255,26 +278,42 @@ export class IntegrationGeocodingService implements OnModuleDestroy {
       await this.sleep(IntegrationGeocodingService.MIN_INTERVAL_MS - sinceLast);
     }
 
-    if (this.cache.isConnected()) {
-      const deadline =
-        Date.now() + IntegrationGeocodingService.SLOT_WAIT_LIMIT_MS;
+    if (this.cache.isConnected() && Date.now() >= this.slotBypassUntil) {
       let acquired = false;
-      while (!this.stopped && Date.now() < deadline) {
-        acquired = await this.cache.acquireLock(
-          IntegrationGeocodingService.SLOT_KEY,
-          IntegrationGeocodingService.MIN_INTERVAL_MS,
-        );
+      for (
+        let attempt = 0;
+        !this.stopped &&
+        attempt < IntegrationGeocodingService.SLOT_MAX_ATTEMPTS;
+        attempt++
+      ) {
+        acquired = await this.tryAcquireSlot();
         if (acquired) break;
         await this.sleep(IntegrationGeocodingService.SLOT_POLL_MS);
       }
       if (!acquired && !this.stopped) {
+        this.slotBypassUntil =
+          Date.now() + IntegrationGeocodingService.SLOT_BYPASS_MS;
         this.logger.warn(
-          'Could not acquire the shared geocoding slot; falling back to per-pod spacing',
+          `Could not acquire the shared geocoding slot; using per-pod spacing for ${IntegrationGeocodingService.SLOT_BYPASS_MS / 1000}s`,
         );
       }
     }
 
     this.lastLocalRequestAt = Date.now();
+  }
+
+  private tryAcquireSlot(): Promise<boolean> {
+    return Promise.race([
+      this.cache
+        .acquireLock(
+          IntegrationGeocodingService.SLOT_KEY,
+          IntegrationGeocodingService.MIN_INTERVAL_MS,
+        )
+        .catch(() => false),
+      this.sleep(IntegrationGeocodingService.SLOT_CALL_TIMEOUT_MS).then(
+        () => false,
+      ),
+    ]);
   }
 
   protected sleep(ms: number): Promise<void> {

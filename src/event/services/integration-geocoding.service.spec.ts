@@ -252,6 +252,78 @@ describe('IntegrationGeocodingService', () => {
     );
   });
 
+  it('should guard the update with the address exactly as stored', async () => {
+    getSpy.mockResolvedValue(hit('1', '2'));
+    const stored = '  Foo,  Bar ';
+
+    service.enqueue({ ...job, address: stored });
+    await service.whenIdle();
+
+    expect(queryBuilder.andWhere).toHaveBeenCalledWith('location = :address', {
+      address: stored,
+    });
+    const query = new URL(getSpy.mock.calls[0][0]).searchParams.get('q');
+    expect(query).toBe('Foo,  Bar');
+  });
+
+  it('should treat a non-array 200 as transient: no shorter variants, no cache', async () => {
+    getSpy.mockResolvedValue({ data: '<html>blocked</html>' });
+
+    service.enqueue(job);
+    await service.whenIdle();
+
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(cache.set).not.toHaveBeenCalled();
+    expect(queryBuilder.execute).not.toHaveBeenCalled();
+  });
+
+  it('should bypass a connected but failing Redis after a bounded wait', async () => {
+    cache.acquireLock.mockResolvedValue(false);
+    getSpy.mockResolvedValue(hit('1', '2'));
+
+    service.enqueue({ ...job, eventId: 1, address: 'A' });
+    await service.whenIdle();
+    expect(cache.acquireLock).toHaveBeenCalledTimes(
+      IntegrationGeocodingService.SLOT_MAX_ATTEMPTS,
+    );
+    expect(getSpy).toHaveBeenCalledTimes(1);
+
+    // Within the bypass window the next job doesn't poll Redis at all
+    service.enqueue({ ...job, eventId: 2, address: 'B' });
+    await service.whenIdle();
+    expect(cache.acquireLock).toHaveBeenCalledTimes(
+      IntegrationGeocodingService.SLOT_MAX_ATTEMPTS,
+    );
+    expect(getSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('should time out a hanging slot call instead of stalling the queue', async () => {
+    cache.acquireLock.mockImplementation(() => new Promise(() => {}));
+    getSpy.mockResolvedValue(hit('1', '2'));
+
+    service.enqueue(job);
+    await service.whenIdle();
+
+    expect(sleepSpy).toHaveBeenCalledWith(
+      IntegrationGeocodingService.SLOT_CALL_TIMEOUT_MS,
+    );
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('should treat a rejected slot call as not acquired', async () => {
+    cache.acquireLock
+      .mockRejectedValueOnce(new Error('READONLY'))
+      .mockResolvedValue(true);
+    getSpy.mockResolvedValue(hit('1', '2'));
+
+    service.enqueue(job);
+    await service.whenIdle();
+
+    expect(cache.acquireLock).toHaveBeenCalledTimes(2);
+    expect(getSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('should keep one pending job per event, with the latest address', async () => {
     let release: () => void = () => {};
     getSpy.mockImplementationOnce(
