@@ -16,16 +16,13 @@ import { BlueskyIdService } from '../../bluesky/bluesky-id.service';
 import { FileEntity } from '../../file/infrastructure/persistence/relational/entities/file.entity';
 import { FileService } from '../../file/file.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import axios from 'axios';
 import { markAtprotoSynced } from '../../atproto-publisher/atproto-sync.utils';
+import { IntegrationGeocodingService } from './integration-geocoding.service';
 
 @Injectable()
 export class EventIntegrationService {
   private readonly logger = new Logger(EventIntegrationService.name);
   private readonly tracer = trace.getTracer('event-integration-service');
-  private lastGeocodingRequest = 0;
-  private readonly geocodingDelayMs = 1100; // Nominatim rate limit: 1 req/sec, so wait 1.1s to be safe
-  private readonly geocodingTimeoutMs = 5000;
 
   constructor(
     private readonly tenantService: TenantConnectionService,
@@ -34,6 +31,7 @@ export class EventIntegrationService {
     private readonly blueskyIdService: BlueskyIdService,
     private readonly fileService: FileService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly integrationGeocoding: IntegrationGeocodingService,
     @InjectMetric('event_integration_processed_total')
     private readonly processedCounter: Counter<string>,
     @InjectMetric('event_integration_deduplication_matches_total')
@@ -428,93 +426,6 @@ export class EventIntegrationService {
   }
 
   /**
-   * Geocode an address string to lat/lon coordinates using Nominatim
-   * If geocoding fails, progressively removes text before commas and retries
-   * Rate limited to respect Nominatim's 1 request per second policy
-   */
-  private async geocodeAddress(
-    address: string,
-  ): Promise<{ lat: number; lon: number } | null> {
-    let currentAddress = address.trim();
-
-    while (currentAddress) {
-      try {
-        // Rate limiting: ensure we wait at least geocodingDelayMs between requests
-        const now = Date.now();
-        const timeSinceLastRequest = now - this.lastGeocodingRequest;
-        if (timeSinceLastRequest < this.geocodingDelayMs) {
-          const waitTime = this.geocodingDelayMs - timeSinceLastRequest;
-          this.logger.debug(
-            `Rate limiting: waiting ${waitTime}ms before geocoding request`,
-          );
-          await new Promise((resolve) => setTimeout(resolve, waitTime));
-        }
-
-        this.logger.debug(`Attempting to geocode: ${currentAddress}`);
-        this.lastGeocodingRequest = Date.now();
-
-        const response = await axios.get(
-          `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(currentAddress)}&format=json&limit=1`,
-          {
-            headers: {
-              'User-Agent': 'OpenMeet/1.0 (https://openmeet.net)',
-            },
-            timeout: this.geocodingTimeoutMs,
-          },
-        );
-
-        if (response.data && response.data.length > 0) {
-          const result = {
-            lat: parseFloat(response.data[0].lat),
-            lon: parseFloat(response.data[0].lon),
-          };
-          this.logger.debug(
-            `Successfully geocoded "${currentAddress}" to lat: ${result.lat}, lon: ${result.lon}`,
-          );
-          return result;
-        }
-
-        // No results found, try with shorter address
-        const commaIndex = currentAddress.indexOf(',');
-        if (commaIndex === -1) {
-          // No more commas to try
-          this.logger.debug(
-            `No geocoding results found for any variation of address: ${address}`,
-          );
-          return null;
-        }
-
-        // Remove text up to and including the first comma, trim whitespace
-        currentAddress = currentAddress.substring(commaIndex + 1).trim();
-        this.logger.debug(
-          `Geocoding failed, retrying with shorter address: ${currentAddress}`,
-        );
-      } catch (error) {
-        this.logger.warn(
-          `Error geocoding "${currentAddress}": ${error.message}`,
-        );
-
-        // Rate limited: every shorter variant would be refused too, and each
-        // retry costs another geocodingDelayMs inside the request
-        if (axios.isAxiosError(error) && error.response?.status === 429) {
-          return null;
-        }
-
-        // On error, also try with shorter address
-        const commaIndex = currentAddress.indexOf(',');
-        if (commaIndex === -1) {
-          // No more commas to try
-          return null;
-        }
-
-        currentAddress = currentAddress.substring(commaIndex + 1).trim();
-      }
-    }
-
-    return null;
-  }
-
-  /**
    * Postgres unique_violation (23505), surfaced directly or wrapped in a
    * TypeORM QueryFailedError (which copies the driver's `code` onto itself,
    * but older driver versions only expose it via `driverError`).
@@ -556,10 +467,10 @@ export class EventIntegrationService {
     newEvent.status = eventData.status || EventStatus.Published;
     newEvent.visibility = eventData.visibility || EventVisibility.Public;
 
-    // Handle location. Geocoding is deferred until after the row is
-    // persisted: the Nominatim rate-limit sleep (1.1s per retry) otherwise
-    // sits between find-by-sourceId and INSERT, holding open the window in
-    // which a concurrent writer inserts a second row for the same sourceId.
+    // Handle location. Geocoding is queued after the row is persisted and
+    // runs in the background (IntegrationGeocodingService): the Nominatim
+    // rate-limit sleep must sit neither in the find-to-INSERT race window
+    // nor in the ingest request itself.
     let addressToGeocode: string | null = null;
     if (eventData.location) {
       if (eventData.location.description) {
@@ -667,27 +578,15 @@ export class EventIntegrationService {
       `Created new event with ID ${savedEvent.id} for tenant ${tenantId}, image: ${savedEvent.image ? savedEvent.image.id : 'none'}`,
     );
 
-    // Geocode only now that the row exists, applying lat/lon as a targeted
-    // follow-up update (both columns are nullable and nothing in the create
-    // path reads them after this point). Best-effort: a failure here must not
-    // gate the event.ingested emit below — the row is already committed, and
-    // skipping the emit would strand it with no creation activity.
+    // Queue geocoding now that the row exists; the worker applies lat/lon as
+    // a targeted update later. enqueue() is synchronous and never throws, so
+    // it can't delay the response or gate the event.ingested emit below.
     if (addressToGeocode) {
-      try {
-        const coords = await this.geocodeAddress(addressToGeocode);
-        if (coords) {
-          await eventRepository.update(savedEvent.id, {
-            lat: coords.lat,
-            lon: coords.lon,
-          });
-          savedEvent.lat = coords.lat;
-          savedEvent.lon = coords.lon;
-        }
-      } catch (error) {
-        this.logger.warn(
-          `Geocoding follow-up failed for event ${savedEvent.id} (tenant ${tenantId}), continuing without coordinates: ${error.message}`,
-        );
-      }
+      this.integrationGeocoding.enqueue({
+        tenantId,
+        eventId: savedEvent.id,
+        address: addressToGeocode,
+      });
     }
 
     // Emit event.ingested for activity feed and other listeners
@@ -769,6 +668,7 @@ export class EventIntegrationService {
     existingEvent.visibility = eventData.visibility || existingEvent.visibility;
 
     // Handle location
+    let addressToGeocode: string | null = null;
     if (eventData.location) {
       // A re-sent record with the same address keeps its stored coordinates;
       // geocoding it again on every update is what got us 429'd by Nominatim
@@ -783,14 +683,9 @@ export class EventIntegrationService {
         existingEvent.lat = eventData.location.lat;
         existingEvent.lon = eventData.location.lon;
       } else if (eventData.location.description && !alreadyGeocoded) {
-        // Try to geocode the address if we have a description but no coordinates
-        const coords = await this.geocodeAddress(
-          eventData.location.description,
-        );
-        if (coords) {
-          existingEvent.lat = coords.lat;
-          existingEvent.lon = coords.lon;
-        }
+        // Description but no coordinates: queue geocoding once the update is
+        // saved (see createNewEvent)
+        addressToGeocode = eventData.location.description;
       }
       if (eventData.location.url) {
         existingEvent.locationOnline = eventData.location.url;
@@ -874,6 +769,14 @@ export class EventIntegrationService {
     if (uriBackfilled) {
       await markAtprotoSynced(eventRepository, updatedEvent.id, {
         atprotoUri: eventData.source.id,
+      });
+    }
+
+    if (addressToGeocode) {
+      this.integrationGeocoding.enqueue({
+        tenantId,
+        eventId: updatedEvent.id,
+        address: addressToGeocode,
       });
     }
 

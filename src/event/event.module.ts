@@ -25,6 +25,7 @@ import { EventSeriesModule } from '../event-series/event-series.module';
 import { ConfigModule } from '@nestjs/config';
 import { EventIntegrationController } from './event-integration.controller';
 import { EventIntegrationService } from './services/event-integration.service';
+import { IntegrationGeocodingService } from './services/integration-geocoding.service';
 import { RsvpIntegrationController } from './rsvp-integration.controller';
 import { RsvpIntegrationService } from './services/rsvp-integration.service';
 import { MetricsModule } from '../metrics/metrics.module';
@@ -66,6 +67,7 @@ import { GroupDIDFollowModule } from '../group-did-follow/group-did-follow.modul
     EventRoleService,
     ICalendarService,
     EventIntegrationService,
+    IntegrationGeocodingService,
     RsvpIntegrationService,
     // Removed EventAttendeeService as it's already imported from EventAttendeeModule
   ],
