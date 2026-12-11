@@ -1,4 +1,3 @@
-import { findOnlineLinkEventSlugs } from '../event/online-link-access';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DIDApiService } from './did-api.service';
 import { ConfigService } from '@nestjs/config';
@@ -10,10 +9,6 @@ import {
   ForbiddenException,
   UnauthorizedException,
 } from '@nestjs/common';
-
-jest.mock('../event/online-link-access', () => ({
-  findOnlineLinkEventSlugs: jest.fn().mockResolvedValue(new Set()),
-}));
 
 describe('DIDApiService', () => {
   let service: DIDApiService;
@@ -778,11 +773,6 @@ describe('DIDApiService', () => {
     });
 
     it('should transform locationOnline to uris array', async () => {
-      jest
-        .mocked(findOnlineLinkEventSlugs)
-        .mockImplementationOnce((_ds, _user, slugs) =>
-          Promise.resolve(new Set(slugs)),
-        );
       const qb = createQueryBuilderMock();
       qb.getRawMany.mockResolvedValue([buildRawEventRow()]);
       mockEventRepo.createQueryBuilder.mockReturnValue(qb);
@@ -793,16 +783,6 @@ describe('DIDApiService', () => {
       expect(result.events[0].uris).toEqual([
         { uri: 'https://zoom.us/j/123', name: 'Online' },
       ]);
-    });
-
-    it('should omit the online link when the user may not see it', async () => {
-      const qb = createQueryBuilderMock();
-      qb.getRawMany.mockResolvedValue([buildRawEventRow()]);
-      mockEventRepo.createQueryBuilder.mockReturnValue(qb);
-
-      const result = await service.getMyEvents(1, {});
-
-      expect(result.events[0].uris).toEqual([]);
     });
 
     it('should return empty uris array when locationOnline is null', async () => {

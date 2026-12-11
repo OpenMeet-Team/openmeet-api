@@ -102,7 +102,7 @@ describe('isLegacyOpenMeetEntry', () => {
     ).toBe(true);
   });
 
-  it('should identify CDN images and online meeting links by name', () => {
+  it('should identify CDN image by cloudfront domain + OpenMeet name', () => {
     expect(
       isLegacyOpenMeetEntry({
         uri: 'https://d1234.cloudfront.net/uploads/img.jpg',
