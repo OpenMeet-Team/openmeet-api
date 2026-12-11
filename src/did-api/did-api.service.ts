@@ -1,3 +1,4 @@
+import { findOnlineLinkEventSlugs } from '../event/online-link-access';
 import {
   Injectable,
   Scope,
@@ -286,9 +287,21 @@ export class DIDApiService {
           )
         : new Map();
 
+    const linkSlugs = await findOnlineLinkEventSlugs(
+      await this.tenantConnectionService.getTenantConnection(tenantId),
+      userId,
+      rawResults.filter((r) => r.event_locationOnline).map((r) => r.event_slug),
+    );
+
     // Map raw rows to FlatEventRecord-normalized shape
     const mappedEvents = rawResults.map((raw) =>
-      this.mapEventListItem(raw, attendeeCountMap, didMap),
+      this.mapEventListItem(
+        linkSlugs.has(raw.event_slug)
+          ? raw
+          : { ...raw, event_locationOnline: null },
+        attendeeCountMap,
+        didMap,
+      ),
     );
 
     return {
@@ -530,6 +543,12 @@ export class DIDApiService {
           )
         : new Map();
 
+    const linkSlugs = await findOnlineLinkEventSlugs(
+      await this.tenantConnectionService.getTenantConnection(tenantId),
+      userId,
+      event.locationOnline ? [event.slug] : [],
+    );
+
     return {
       slug: event.slug,
       name: event.name,
@@ -538,7 +557,7 @@ export class DIDApiService {
         startDate: event.startDate,
         endDate: event.endDate,
         location: event.location || null,
-        locationOnline: event.locationOnline || null,
+        locationOnline: linkSlugs.has(event.slug) ? event.locationOnline : null,
         type: event.type,
         atprotoUri: event.atprotoUri,
         imageUrl: this.buildImageUrl(event.image),

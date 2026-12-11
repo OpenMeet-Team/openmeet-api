@@ -18,6 +18,8 @@ import { TenantGuard } from './tenant/tenant.guard';
 import { getBuildInfo } from './utils/version';
 import cookieParser from 'cookie-parser';
 import { ContrailProvider } from './contrail/contrail.provider';
+import { OnlineLinkInterceptor } from './interceptors/online-link.interceptor';
+import { TenantConnectionService } from './tenant/tenant.service';
 
 // Add direct console.log for startup debugging - these will show even before logger is configured
 const startupLog = (message: string) => {
@@ -196,6 +198,8 @@ async function bootstrap() {
     startupLog('Setting up global pipes and interceptors');
     app.useGlobalPipes(new ValidationPipe(validationOptions));
     app.useGlobalInterceptors(
+      // Must stay first so it runs last, on the serialized response
+      new OnlineLinkInterceptor(app.get(TenantConnectionService)),
       // ResolvePromisesInterceptor is used to resolve promises in responses because class-transformer can't do it
       // https://github.com/typestack/class-transformer/issues/549
       new ResolvePromisesInterceptor(),

@@ -26,15 +26,15 @@ export function isLegacyOpenMeetEntry(entry: any): boolean {
   // OpenMeet Event link
   if (entry.name === 'OpenMeet Event') return true;
 
+  // Online meeting link, which is no longer published
+  if (entry.name === 'Online Meeting Link') return true;
+
   // OpenMeet platform URLs
   if (entry.uri.includes('openmeet.net')) return true;
 
   // CloudFront CDN URLs with OpenMeet-specific name labels.
   // Must also match name to avoid false positives — CloudFront is widely used.
-  if (
-    entry.uri.includes('cloudfront.net') &&
-    (entry.name === 'Event Image' || entry.name === 'Online Meeting Link')
-  )
+  if (entry.uri.includes('cloudfront.net') && entry.name === 'Event Image')
     return true;
 
   return false;
