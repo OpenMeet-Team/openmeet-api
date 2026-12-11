@@ -28,6 +28,17 @@ import { BlueskyIdentityService } from './bluesky-identity.service';
 import { UserAtprotoIdentityService } from '../user-atproto-identity/user-atproto-identity.service';
 
 /**
+ * Ensure a URL string has a protocol prefix.
+ * If no protocol is present, prepends https://.
+ */
+function ensureUri(url: string): string {
+  if (!/^https?:\/\//i.test(url)) {
+    return `https://${url}`;
+  }
+  return url;
+}
+
+/**
  * Remove all properties with null or undefined values from an object.
  * AT Protocol does not allow null for optional fields -- they must be omitted.
  */
@@ -339,6 +350,17 @@ export class BlueskyService {
         });
       }
 
+      // Add online location if exists
+      // ATProto schema: $type discriminator for union types
+      if (event.locationOnline) {
+        locations.push({
+          $type: 'community.lexicon.calendar.event#uri',
+          uri: ensureUri(event.locationOnline),
+          name: 'Online Meeting Link',
+          source: sourceId,
+        });
+      }
+
       // Determine the rkey to use - check in order of preference:
       // 1. event.atprotoRkey (pre-generated TID, prevents duplicates on retry)
       // 2. event.sourceData.rkey (for updates to existing events)
@@ -414,6 +436,16 @@ export class BlueskyService {
         this.logger.warn('Event has image but no path', {
           eventId: event.id,
           image: event.image,
+        });
+      }
+
+      // Add online location to uris if it exists
+      if (event.locationOnline) {
+        uris.push({
+          $type: 'community.lexicon.calendar.event#uri',
+          uri: ensureUri(event.locationOnline),
+          name: 'Online Meeting Link',
+          source: sourceId,
         });
       }
 
