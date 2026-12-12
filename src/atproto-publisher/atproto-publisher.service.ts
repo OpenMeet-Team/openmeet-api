@@ -27,7 +27,7 @@ const ATTENDEE_STATUS_TO_RSVP: Partial<
 };
 
 // Statuses that should be published to AT Protocol
-const PUBLISHABLE_ATTENDEE_STATUSES = new Set([
+export const PUBLISHABLE_ATTENDEE_STATUSES = new Set([
   EventAttendeeStatus.Confirmed,
   EventAttendeeStatus.Attended,
   EventAttendeeStatus.Maybe,
