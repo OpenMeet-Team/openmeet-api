@@ -17,7 +17,7 @@ import { SessionUnavailableError } from '../pds/pds.errors';
 type RsvpStatusShort = 'going' | 'interested' | 'notgoing';
 
 // Map OpenMeet attendee status to AT Protocol RSVP status
-const ATTENDEE_STATUS_TO_RSVP: Partial<
+export const ATTENDEE_STATUS_TO_RSVP: Partial<
   Record<EventAttendeeStatus, RsvpStatusShort>
 > = {
   [EventAttendeeStatus.Confirmed]: 'going',
@@ -27,7 +27,7 @@ const ATTENDEE_STATUS_TO_RSVP: Partial<
 };
 
 // Statuses that should be published to AT Protocol
-const PUBLISHABLE_ATTENDEE_STATUSES = new Set([
+export const PUBLISHABLE_ATTENDEE_STATUSES = new Set([
   EventAttendeeStatus.Confirmed,
   EventAttendeeStatus.Attended,
   EventAttendeeStatus.Maybe,
@@ -35,7 +35,7 @@ const PUBLISHABLE_ATTENDEE_STATUSES = new Set([
 ]);
 
 // Event statuses that should be published (Published and Cancelled are both valid)
-const PUBLISHABLE_EVENT_STATUSES = new Set([
+export const PUBLISHABLE_EVENT_STATUSES = new Set([
   EventStatus.Published,
   EventStatus.Cancelled,
 ]);

@@ -11,14 +11,13 @@ import { instanceToPlain } from 'class-transformer';
 import { initializeOAuthClient } from '../utils/bluesky';
 import { ElastiCacheService } from '../elasticache/elasticache.service';
 import { delay } from '../utils/delay';
-import {
-  BlueskyLocation,
-  BlueskyEventUri,
-  BLUESKY_COLLECTIONS,
-} from './BlueskyTypes';
+import { BLUESKY_COLLECTIONS } from './BlueskyTypes';
 import { AtprotoLexiconService } from './atproto-lexicon.service';
 import { EventImageBlobService } from './event-image-blob.service';
-import { mergeArrayField } from './atproto-record-merge.utils';
+import {
+  buildEventRecordCore,
+  resolveEventRecordMappingOptions,
+} from './event-record-mapping';
 import { EventManagementService } from '../event/services/event-management.service';
 import { EventQueryService } from '../event/services/event-query.service';
 import { REQUEST } from '@nestjs/core';
@@ -26,27 +25,6 @@ import { TenantConnectionService } from '../tenant/tenant.service';
 import { BlueskyIdService } from './bluesky-id.service';
 import { BlueskyIdentityService } from './bluesky-identity.service';
 import { UserAtprotoIdentityService } from '../user-atproto-identity/user-atproto-identity.service';
-
-/**
- * Ensure a URL string has a protocol prefix.
- * If no protocol is present, prepends https://.
- */
-function ensureUri(url: string): string {
-  if (!/^https?:\/\//i.test(url)) {
-    return `https://${url}`;
-  }
-  return url;
-}
-
-/**
- * Remove all properties with null or undefined values from an object.
- * AT Protocol does not allow null for optional fields -- they must be omitted.
- */
-function stripNullish(obj: Record<string, any>): Record<string, any> {
-  return Object.fromEntries(
-    Object.entries(obj).filter(([, v]) => v !== null && v !== undefined),
-  );
-}
 
 @Injectable()
 export class BlueskyService {
@@ -318,48 +296,11 @@ export class BlueskyService {
       const agent =
         providedAgent ?? (await this.tryResumeSession(tenantId, did));
 
-      // Convert event type to Bluesky mode
-      const modeMap = {
-        'in-person': 'community.lexicon.calendar.event#inperson',
-        online: 'community.lexicon.calendar.event#virtual',
-        hybrid: 'community.lexicon.calendar.event#hybrid',
-      };
-
-      // Convert event status to Bluesky status
-      const statusMap = {
-        draft: 'community.lexicon.calendar.event#planned',
-        published: 'community.lexicon.calendar.event#scheduled',
-        cancelled: 'community.lexicon.calendar.event#cancelled',
-      };
-
-      const sourceId =
-        this.configService.get<string>('ATPROTO_SOURCE_ID', { infer: true }) ||
-        'net.openmeet';
-
-      const locations: BlueskyLocation[] = [];
-
-      // Add physical location if exists
-      // ATProto schema: $type discriminator, latitude/longitude as strings, name field
-      if (event.location && event.lat != null && event.lon != null) {
-        locations.push({
-          $type: 'community.lexicon.location.geo',
-          latitude: String(event.lat),
-          longitude: String(event.lon),
-          name: event.location,
-          source: sourceId,
-        });
-      }
-
-      // Add online location if exists
-      // ATProto schema: $type discriminator for union types
-      if (event.locationOnline) {
-        locations.push({
-          $type: 'community.lexicon.calendar.event#uri',
-          uri: ensureUri(event.locationOnline),
-          name: 'Online Meeting Link',
-          source: sourceId,
-        });
-      }
+      // Row -> record field mapping lives in event-record-mapping.ts so the
+      // parity comparison (src/atproto-parity) checks the same mapping.
+      const mappingOptions = resolveEventRecordMappingOptions((key) =>
+        this.configService.get<string>(key, { infer: true }),
+      );
 
       // Determine the rkey to use - check in order of preference:
       // 1. event.atprotoRkey (pre-generated TID, prevents duplicates on retry)
@@ -392,7 +333,6 @@ export class BlueskyService {
       // record; the blob ref pins them against PDS garbage collection. No URL is
       // baked into the record -- consumers build a getBlob/CDN URL at render time
       // from the blob ref and the owner's DID.
-      const uris: BlueskyEventUri[] = [];
       let eventImageBlob: BlobRef | undefined;
       let eventImageAspectRatio: { width: number; height: number } | undefined;
       let eventImageSourceKey: string | undefined;
@@ -439,73 +379,10 @@ export class BlueskyService {
         });
       }
 
-      // Add online location to uris if it exists
-      if (event.locationOnline) {
-        uris.push({
-          $type: 'community.lexicon.calendar.event#uri',
-          uri: ensureUri(event.locationOnline),
-          name: 'Online Meeting Link',
-          source: sourceId,
-        });
-      }
-
-      // Add OpenMeet event URL to uris to help with matching
-      const baseUrl =
-        this.configService.get<string>('APP_URL', { infer: true }) ||
-        'https://platform.openmeet.net';
-      const openmeetEventUrl = `${baseUrl}/events/${event.slug}`;
-
-      // Check if we already have an OpenMeet Event URI to avoid duplicates
-      const existingOpenMeetUri = uris.find(
-        (uri) =>
-          uri.name === 'OpenMeet Event' ||
-          (uri.uri && uri.uri.includes(`/events/${event.slug}`)),
-      );
-
-      if (!existingOpenMeetUri) {
-        this.logger.debug(`Adding OpenMeet event URL: ${openmeetEventUrl}`);
-        uris.push({
-          $type: 'community.lexicon.calendar.event#uri',
-          uri: openmeetEventUrl,
-          name: 'OpenMeet Event',
-          source: sourceId,
-        });
-      } else {
-        this.logger.debug(
-          `OpenMeet event URL already exists: ${existingOpenMeetUri.uri}`,
-        );
-      }
-
       // Load stored PDS record as merge base (preserves unknown fields from other apps)
       const base: Record<string, unknown> = event.atprotoRecord ?? {};
 
-      const recordData: any = stripNullish({
-        ...base,
-        $type: 'community.lexicon.calendar.event',
-        name: event.name,
-        description: event.description,
-        createdAt:
-          (base.createdAt as string) ??
-          (event.createdAt instanceof Date
-            ? event.createdAt.toISOString()
-            : event.createdAt),
-        startsAt:
-          event.startDate instanceof Date
-            ? event.startDate.toISOString()
-            : event.startDate,
-        endsAt:
-          event.endDate instanceof Date
-            ? event.endDate.toISOString()
-            : event.endDate,
-        mode: modeMap[event.type] || modeMap['in-person'],
-        status: statusMap[event.status] || statusMap['published'],
-        locations: mergeArrayField(
-          base.locations as any[],
-          locations,
-          sourceId,
-        ),
-        uris: mergeArrayField(base.uris as any[], uris, sourceId),
-      });
+      const recordData: any = buildEventRecordCore(event, base, mappingOptions);
 
       // Reference the event image via the ecosystem media[] convention: an
       // array of { role, content: <blob>, aspect_ratio } entries. Preserve any
