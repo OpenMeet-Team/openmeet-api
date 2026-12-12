@@ -6,6 +6,7 @@ import { ElastiCacheService } from '../elasticache/elasticache.service';
 import { AtprotoPublisherService } from './atproto-publisher.service';
 import { EventEntity } from '../event/infrastructure/persistence/relational/entities/event.entity';
 import { markAtprotoSynced } from './atproto-sync.utils';
+import { isPublishRuleV2Enabled } from './atproto-publish-rule';
 
 @Injectable()
 export class AtprotoSyncScheduler {
@@ -52,13 +53,17 @@ export class AtprotoSyncScheduler {
       await this.tenantConnectionService.getTenantConnection(tenantId);
     const eventRepository = connection.getRepository(EventEntity);
 
-    const staleEvents = await eventRepository
+    const staleQuery = eventRepository
       .createQueryBuilder('event')
       .leftJoinAndSelect('event.user', 'user')
       .where('event.atprotoUri IS NOT NULL')
       .andWhere('event.sourceType IS NULL')
-      .andWhere('event.updatedAt > event.atprotoSyncedAt')
-      .getMany();
+      .andWhere('event.updatedAt > event.atprotoSyncedAt');
+    if (isPublishRuleV2Enabled()) {
+      // Publish rule v2 checks the group's visibility.
+      staleQuery.leftJoinAndSelect('event.group', 'group');
+    }
+    const staleEvents = await staleQuery.getMany();
 
     if (staleEvents.length === 0) return;
 
@@ -99,6 +104,15 @@ export class AtprotoSyncScheduler {
             atprotoRecord: result.atprotoRecord,
           });
           this.logger.log(`Retry-synced event ${event.slug} to ATProto`);
+        }
+
+        if (result.action === 'unpublished') {
+          // Publish rule v2 took the record down and cleared atprotoUri,
+          // so this event is no longer selected.
+          this.logger.log(
+            `Unpublished event ${event.slug} from ATProto: no longer eligible`,
+            { tenantId, slug: event.slug },
+          );
         }
 
         if (result.action === 'conflict') {
