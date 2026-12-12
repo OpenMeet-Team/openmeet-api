@@ -17,6 +17,7 @@
     "migration:revert:tenant": "env-cmd ts-node -r tsconfig-paths/register ./src/database/revert-tenant-migration.ts",
     "migration:run:prod": "ts-node -r tsconfig-paths/register  ./src/database/run-multi-tenant-migrations.ts",
     "backfill:activity-feeds": "env-cmd ts-node -r tsconfig-paths/register ./src/database/backfill-activity-feeds.ts",
+    "atproto:unpublish-ineligible": "env-cmd ts-node -r tsconfig-paths/register ./src/atproto-publisher/scripts/atproto-unpublish-ineligible.ts",
     "contrail:sync": "node dist/contrail/sync.js",
     "contrail:ingest": "node dist/contrail/ingest.js",
     "contrail:smoke": "ts-node -r tsconfig-paths/register ./src/contrail/smoke-server.ts",

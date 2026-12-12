@@ -7,6 +7,7 @@ import { ElastiCacheService } from '../elasticache/elasticache.service';
 import { EventEntity } from '../event/infrastructure/persistence/relational/entities/event.entity';
 import { UserEntity } from '../user/infrastructure/persistence/relational/entities/user.entity';
 import { EventStatus, EventVisibility } from '../core/constants/constant';
+import { PUBLISH_RULE_V2_ENV } from './atproto-publish-rule';
 
 // Helper to create a mock stale event
 function createMockStaleEvent(
@@ -465,6 +466,81 @@ describe('AtprotoSyncScheduler', () => {
 
       // Should NOT use the old repository.update approach
       expect(mockEventRepository.update).not.toHaveBeenCalled();
+    });
+  });
+  describe('publish rule v2 (ATPROTO_PUBLISH_RULE_V2)', () => {
+    const original = process.env[PUBLISH_RULE_V2_ENV];
+    afterEach(() => {
+      if (original === undefined) delete process.env[PUBLISH_RULE_V2_ENV];
+      else process.env[PUBLISH_RULE_V2_ENV] = original;
+    });
+
+    // An event that had a record and became private: before the fix the
+    // scheduler re-selected it every 5 minutes forever, because publishEvent
+    // returned 'skipped' and nothing marked it synced.
+    const becamePrivate = () =>
+      createMockStaleEvent({ visibility: EventVisibility.Private });
+
+    it('should leave a skipped event as it is with the switch off (the old loop)', async () => {
+      delete process.env[PUBLISH_RULE_V2_ENV];
+      tenantConnectionService.getAllTenantIds.mockResolvedValue(['tenant1']);
+      mockQueryBuilder.getMany.mockResolvedValue([becamePrivate()]);
+      mockPublisherService.publishEvent.mockResolvedValue({
+        action: 'skipped',
+      });
+
+      await scheduler.handlePendingSyncRetry();
+
+      expect(mockUpdateQueryBuilder.execute).not.toHaveBeenCalled();
+      expect(mockQueryBuilder.leftJoinAndSelect).not.toHaveBeenCalledWith(
+        'event.group',
+        'group',
+      );
+    });
+
+    it('should load the group for the rule with the switch on', async () => {
+      process.env[PUBLISH_RULE_V2_ENV] = 'true';
+      tenantConnectionService.getAllTenantIds.mockResolvedValue(['tenant1']);
+
+      await scheduler.handlePendingSyncRetry();
+
+      expect(mockQueryBuilder.leftJoinAndSelect).toHaveBeenCalledWith(
+        'event.group',
+        'group',
+      );
+    });
+
+    it('should mark a skipped event synced with the switch on, so it is not re-selected every 5 minutes', async () => {
+      process.env[PUBLISH_RULE_V2_ENV] = 'true';
+      const event = becamePrivate();
+      tenantConnectionService.getAllTenantIds.mockResolvedValue(['tenant1']);
+      mockQueryBuilder.getMany.mockResolvedValue([event]);
+      mockPublisherService.publishEvent.mockResolvedValue({
+        action: 'skipped',
+      });
+
+      await scheduler.handlePendingSyncRetry();
+
+      expect(mockUpdateQueryBuilder.set).toHaveBeenCalledWith(
+        expect.objectContaining({ atprotoSyncedAt: expect.any(Function) }),
+      );
+      expect(mockUpdateQueryBuilder.where).toHaveBeenCalledWith('id = :id', {
+        id: event.id,
+      });
+      expect(mockUpdateQueryBuilder.execute).toHaveBeenCalled();
+    });
+
+    it('should not write an unpublished event again with the switch on (the publisher cleared it)', async () => {
+      process.env[PUBLISH_RULE_V2_ENV] = 'true';
+      tenantConnectionService.getAllTenantIds.mockResolvedValue(['tenant1']);
+      mockQueryBuilder.getMany.mockResolvedValue([becamePrivate()]);
+      mockPublisherService.publishEvent.mockResolvedValue({
+        action: 'unpublished',
+      });
+
+      await scheduler.handlePendingSyncRetry();
+
+      expect(mockUpdateQueryBuilder.execute).not.toHaveBeenCalled();
     });
   });
 });

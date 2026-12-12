@@ -5,6 +5,17 @@ import { PdsModule } from '../pds/pds.module';
 import { BlueskyModule } from '../bluesky/bluesky.module';
 import { AtprotoIdentityModule } from '../atproto-identity/atproto-identity.module';
 import { TenantModule } from '../tenant/tenant.module';
+import { makeCounterProvider } from '@willsoto/nestjs-prometheus';
+import { ATPROTO_UNPUBLISH_METRIC } from './atproto-publish-rule';
+
+// Publish rule v2: records taken down because the event is no longer eligible.
+const atprotoPublisherMetrics = [
+  makeCounterProvider({
+    name: ATPROTO_UNPUBLISH_METRIC,
+    help: 'AT Protocol records deleted (or attempted) because the event no longer passes the publish rule',
+    labelNames: ['reason', 'record', 'outcome'], // record: event|rsvp; outcome: deleted|failed|no_session
+  }),
+];
 
 /**
  * Module for publishing events and RSVPs to AT Protocol (user's PDS).
@@ -37,7 +48,11 @@ import { TenantModule } from '../tenant/tenant.module';
     AtprotoIdentityModule,
     TenantModule,
   ],
-  providers: [AtprotoPublisherService, AtprotoSyncScheduler],
+  providers: [
+    AtprotoPublisherService,
+    AtprotoSyncScheduler,
+    ...atprotoPublisherMetrics,
+  ],
   exports: [AtprotoPublisherService],
 })
 export class AtprotoPublisherModule {}

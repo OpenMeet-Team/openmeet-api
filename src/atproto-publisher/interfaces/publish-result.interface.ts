@@ -9,6 +9,8 @@
  * - 'pending': Reserved for future background processing
  * - 'error': Publishing failed with an actionable error message
  * - 'conflict': PDS record was modified externally (optimistic concurrency conflict)
+ * - 'unpublished': Event is no longer eligible (publish rule v2); its record was
+ *   deleted and its atproto fields cleared, so the sync scheduler stops selecting it
  */
 export interface PublishResult {
   /** What action was taken - primary indicator of result */
@@ -19,7 +21,8 @@ export interface PublishResult {
     | 'skipped'
     | 'pending'
     | 'error'
-    | 'conflict';
+    | 'conflict'
+    | 'unpublished';
 
   /** The AT Protocol URI of the published record (e.g., at://did:plc:xxx/community.lexicon.calendar.event/rkey) */
   atprotoUri?: string;
