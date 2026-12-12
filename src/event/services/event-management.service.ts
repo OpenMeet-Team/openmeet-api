@@ -2439,6 +2439,9 @@ export class EventManagementService {
         action = 'updated';
         break;
       case 'deleted':
+      // Publish rule v2 took the record down because the event is no longer
+      // eligible: for the caller that is a delete of the record.
+      case 'unpublished':
         action = 'deleted';
         break;
       case 'error':
