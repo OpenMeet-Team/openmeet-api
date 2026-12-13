@@ -1363,18 +1363,18 @@ export PDS_INVITE_CODE=pds-xxx-xxxxx-xxxxx
 
 #### Local Development
 
-For local development with [snowglobe](https://github.com/OpenMeet-Team/snowglobe) (formerly atproto-devnet):
+Local development and CI use a [Snowglobe](https://github.com/OpenMeet-Team/snowglobe), an atproto
+network of the checkout's own, sealed from the public one (`scripts/snowglobe/README.md`):
 
 ```bash
-# Start devnet (PDS + PLC + Jetstream + TAP)
-./scripts/devnet-up.sh
+npm run snowglobe:test:atproto
 
-# PDS runs on port 4000 (configurable via DEVNET_PDS_PORT in .env)
-PDS_URL=http://localhost:4000
-PDS_SERVICE_HANDLE_DOMAINS=.devnet.test
-PDS_ADMIN_PASSWORD=devnet-admin-password
-
-# Invite code is generated automatically by devnet-up.sh
+# The script hands the API the Snowglobe's addresses and local secrets, for example:
+PDS_URL=https://main.<globe>.local.snowglobe.at
+PDS_SERVICE_HANDLE_DOMAINS=.<globe>.local.snowglobe.at
+DID_PLC_URL=https://plc.<globe>.local.snowglobe.at
+ATPROTO_SEALED_NETWORK=true
+# PDS_ADMIN_PASSWORD and PDS_INVITE_CODE are made by the Snowglobe
 ```
 
 ## Known Limitations
