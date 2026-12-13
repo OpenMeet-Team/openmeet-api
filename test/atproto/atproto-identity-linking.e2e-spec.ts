@@ -330,10 +330,14 @@ describeIfPds('AT Protocol Identity Linking (e2e)', () => {
         .send({ handle: userHandle, platform: 'web' });
 
       // With non-resolvable handle domain (.pds.test), expect 400
-      // With resolvable domain, would expect 200 with authUrl
-      if (userHandle.endsWith('.pds.test')) {
+      // With resolvable domain, would expect 200 with authUrl.
+      // The same holds where the API has no OAuth client keys (BLUESKY_KEY_*),
+      // as in the sealed Snowglobe run: its handles resolve, but the API cannot
+      // start an OAuth flow, so the endpoint answers 400 there too.
+      const oauthClientConfigured = !!process.env.BLUESKY_KEY_1;
+      if (userHandle.endsWith('.pds.test') || !oauthClientConfigured) {
         console.log(
-          'KNOWN LIMITATION: .pds.test handles are not externally resolvable',
+          'KNOWN LIMITATION: .pds.test handles are not externally resolvable, and without BLUESKY_KEY_* there is no OAuth client',
         );
         console.log(
           'OAuth link endpoint cannot resolve handle to PDS. This is expected.',

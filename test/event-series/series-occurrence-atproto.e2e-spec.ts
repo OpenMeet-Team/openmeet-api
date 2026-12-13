@@ -25,7 +25,7 @@ import {
  * Run with: npm run test:e2e -- --testPathPattern=series-occurrence-atproto
  *
  * Prerequisites:
- * - PDS and PLC containers running (./scripts/devnet-up.sh)
+ * - A PDS and PLC to talk to (npm run snowglobe:test brings up a local Snowglobe)
  * - Migrations run
  * - MailDev accessible
  */

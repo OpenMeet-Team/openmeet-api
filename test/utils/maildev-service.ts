@@ -1,4 +1,17 @@
-import { TESTING_MAIL_HOST, TESTING_MAIL_PORT } from './constants';
+import {
+  TESTING_MAIL_HOST,
+  TESTING_MAIL_PORT,
+  TESTING_PDS_MAIL_URL,
+} from './constants';
+
+async function fetchEmails(baseUrl: string): Promise<MailDevEmail[]> {
+  const response = await fetch(`${baseUrl}/email`);
+  if (!response.ok) return [];
+  const emails: Array<MailDevEmail & { time?: string }> = await response.json();
+  // MailDev 3 (the one a Snowglobe runs, API under /api) dates a message in
+  // `time`; MailDev 2 in `date`.
+  return emails.map((email) => ({ ...email, date: email.date ?? email.time }));
+}
 
 /**
  * MailDev email interface
@@ -23,19 +36,26 @@ export interface MailDevEmail {
  */
 export const mailDevService = {
   /**
-   * Get all emails from MailDev
+   * Get all emails from MailDev: the API's, and the PDS's own when the PDS
+   * sends its mail elsewhere (TESTING_PDS_MAIL_URL)
    */
   async getEmails(): Promise<MailDevEmail[]> {
+    let emails: MailDevEmail[] = [];
     try {
-      const response = await fetch(
-        `http://${TESTING_MAIL_HOST}:${TESTING_MAIL_PORT}/email`,
+      emails = await fetchEmails(
+        `http://${TESTING_MAIL_HOST}:${TESTING_MAIL_PORT}`,
       );
-      if (!response.ok) return [];
-      return response.json();
     } catch {
       console.log('MailDev not available, returning empty emails');
-      return [];
     }
+    if (TESTING_PDS_MAIL_URL) {
+      try {
+        emails = emails.concat(await fetchEmails(TESTING_PDS_MAIL_URL));
+      } catch {
+        console.log('PDS MailDev not available');
+      }
+    }
+    return emails;
   },
 
   /**

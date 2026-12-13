@@ -6,6 +6,11 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
+# The S3 media provider that homeserver.yaml names. start-matrix.sh also runs this pip install
+# at start; with it in the image that is a no-op, so the container starts with no network
+# (the e2e stack is sealed: docker-compose.snowglobe.yml).
+RUN pip install --no-cache-dir synapse-s3-storage-provider
+
 # Copy configuration files
 # COPY matrix-config/homeserver.yaml /data/homeserver.yaml
 COPY matrix-config/log.config /data/log.config

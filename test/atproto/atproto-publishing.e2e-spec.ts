@@ -24,7 +24,7 @@ import {
  * Run with: npm run test:e2e -- --testPathPattern=atproto-publishing
  *
  * CI Setup:
- * Run ./scripts/setup-pds-invite.sh before tests - it will:
+ * `npm run snowglobe:test` sets this up; by hand, ./scripts/setup-pds-invite.sh will:
  * 1. Wait for PDS to be healthy
  * 2. Generate an invite code with high use count
  * 3. Export PDS_INVITE_CODE to GITHUB_ENV

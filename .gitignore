@@ -50,3 +50,5 @@ src/.jest-cache/
 backups/
 working.md
 *.backup
+# Local Snowglobe test state (scripts/snowglobe): generated env files with local secrets
+/.snowglobe/

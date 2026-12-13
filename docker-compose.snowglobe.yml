@@ -1,0 +1,78 @@
+# Sealed overlay: runs the e2e stack (docker-compose.relational.ci.yaml) against a local
+# Snowglobe, with no route to the internet.
+#
+# Use it through the script, which brings the Snowglobe up and writes the two env files:
+#   npm run snowglobe:test                 # everything
+#   npm run snowglobe:test -- atproto pds  # only specs whose path matches
+# (scripts/snowglobe/README.md has the rest.)
+#
+# How it is sealed:
+#   - `default`, the network every OpenMeet container is on, is `internal`: Docker gives it no
+#     route off the machine and publishes none of its ports.
+#   - sg-gateway is the one container on both networks. It forwards port 443 to the Snowglobe's
+#     nginx, so the API reaches the PDS, the PLC, Jetstream and Slingshot at their https names,
+#     and port 1080 to the Snowglobe's mail catcher, where the tests read what the PDS sends
+#     (a password reset). It forwards nothing else, so nothing beyond them is reachable.
+#   - sg-names answers DNS for names under the Snowglobe's domain with the gateway's address and
+#     refuses every other name, so plc.directory, bsky.social and the rest do not resolve.
+#     The API runs in its network namespace (as Slingshot does in a Snowglobe).
+#   - ATPROTO_SEALED_NETWORK=true (in .snowglobe/openmeet.env) turns off the API's own fallbacks
+#     to the public PLC directory.
+
+services:
+  sg-gateway:
+    image: alpine/socat:1.8.0.3
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        socat TCP-LISTEN:1080,fork,reuseaddr "TCP:$$MAIL_HOST:1080" &
+        exec socat TCP-LISTEN:443,fork,reuseaddr "TCP:$$PDS_HOST:443"
+    environment:
+      # The PDS's https name is an alias of the Snowglobe's nginx on its network. The mail
+      # catcher is named by its container: both networks have a service called maildev.
+      PDS_HOST: ${OMSG_PDS_HOST:?run scripts/snowglobe/openmeet-snowglobe.mjs}
+      MAIL_HOST: ${OMSG_MAIL_HOST:?run scripts/snowglobe/openmeet-snowglobe.mjs}
+    networks:
+      - default
+      - snowglobe
+
+  sg-names:
+    build: ./scripts/snowglobe/names
+    restart: unless-stopped
+    environment:
+      SG_DOMAIN: ${OMSG_DOMAIN:?run scripts/snowglobe/openmeet-snowglobe.mjs}
+      SG_GATEWAY: sg-gateway
+    dns:
+      - 127.0.0.1
+    depends_on:
+      sg-gateway:
+        condition: service_started
+    networks:
+      default:
+        aliases:
+          - api            # matrix and nginx reach the API by this name
+
+  api:
+    network_mode: service:sg-names
+    expose: !reset []
+    env_file:
+      - .snowglobe/openmeet.env
+    volumes:
+      - ${OMSG_CA_FILE:?run scripts/snowglobe/openmeet-snowglobe.mjs}:/snowglobe/ca.crt:ro
+    depends_on:
+      sg-names:
+        condition: service_started
+
+  # No ports on the host: the network is internal, and a second workspace must not clash.
+  nginx:
+    ports: !reset []
+  matrix:
+    ports: !reset []
+
+networks:
+  default:
+    internal: true
+  snowglobe:
+    external: true
+    name: ${OMSG_NETWORK:?run scripts/snowglobe/openmeet-snowglobe.mjs}

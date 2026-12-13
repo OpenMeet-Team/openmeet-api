@@ -38,3 +38,6 @@ export const TESTING_PDS_HANDLE_DOMAIN =
 export const TESTING_PDS_ADMIN_PASSWORD =
   process.env.PDS_ADMIN_PASSWORD || 'ci-pds-admin-password';
 export const TESTING_PDS_INVITE_CODE = process.env.PDS_INVITE_CODE || '';
+// MailDev that catches the PDS's own mail (password resets), when it is not the
+// one the API sends to. On a Snowglobe it is the globe's; unset, there is none.
+export const TESTING_PDS_MAIL_URL = process.env.PDS_MAIL_URL || '';
