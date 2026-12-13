@@ -38,34 +38,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout atproto-devnet
-        uses: actions/checkout@v4
+      # The Snowglobe script and Snowglobe itself run on Node; the API runs in Docker.
+      - uses: actions/setup-node@v4
         with:
-          repository: OpenMeet-Team/snowglobe
-          path: atproto-devnet
-          ref: v0.1.0
+          node-version: 24
+
+      # The atproto network the e2e suite runs against: a Snowglobe on the runner
+      # (scripts/snowglobe/README.md). The e2e stack has no route to the internet,
+      # and no real account or credential is involved.
+      - name: Start the Snowglobe and check the seal
+        run: node scripts/snowglobe/openmeet-snowglobe.mjs verify
+        env:
+          OPENMEET_GLOBE: omci
 
       - name: Run e2e tests
         id: relational
-        run: >-
-          docker compose
-          -f docker-compose.relational.ci.yaml
-          -f atproto-devnet/docker-compose.yml
-          -f docker-compose-ci-devnet.yml
-          --env-file env-example-relational-ci
-          -p ci-relational
-          up --build --exit-code-from api
-
-      - name: Copy prod.log from container to host
-        if: ${{ failure() && steps.relational.conclusion == 'failure' }}
-        run: docker cp ci-relational-api-1:/usr/src/app/prod.log .
+        run: node scripts/snowglobe/openmeet-snowglobe.mjs test
+        env:
+          OPENMEET_GLOBE: omci
 
       - name: Upload prod.log to artifacts for debugging
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: prod-logs
-          path: prod.log
+          path: .snowglobe/prod.log
+          include-hidden-files: true
 
   build-and-deploy:
     runs-on: ubuntu-latest
