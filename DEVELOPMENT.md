@@ -14,9 +14,9 @@ npm install
 # 3. Start all services
 docker compose -f docker-compose-dev.yml up -d
 
-# With ATProto devnet (PDS + PLC + Jetstream + TAP):
-# Requires: git clone https://github.com/OpenMeet-Team/snowglobe.git ../atproto-devnet
-./scripts/devnet-up.sh
+# AT Protocol features are tested on a local Snowglobe, in a stack of its own
+# (no .env needed, nothing shared with the services above):
+#   npm run snowglobe:test:atproto     # see scripts/snowglobe/README.md
 
 # 4. Run migrations (first time only, or after pulling new migrations)
 docker compose -f docker-compose-dev.yml run --rm migrate

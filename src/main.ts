@@ -18,6 +18,7 @@ import { TenantGuard } from './tenant/tenant.guard';
 import { getBuildInfo } from './utils/version';
 import cookieParser from 'cookie-parser';
 import { ContrailProvider } from './contrail/contrail.provider';
+import { assertSealedAtprotoConfig } from './utils/atproto-network';
 
 // Add direct console.log for startup debugging - these will show even before logger is configured
 const startupLog = (message: string) => {
@@ -28,6 +29,10 @@ const startupLog = (message: string) => {
 async function bootstrap() {
   startupLog('Bootstrap starting - creating NestJS application');
   try {
+    // A sealed API (ATPROTO_SEALED_NETWORK=true, local and CI tests) refuses to
+    // start pointed at the public atproto network. A no-op everywhere else.
+    assertSealedAtprotoConfig();
+
     const app = await NestFactory.create(AppModule, {
       bufferLogs: false, // Changed from true to false to output logs immediately
     });

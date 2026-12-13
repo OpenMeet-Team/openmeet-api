@@ -11,6 +11,7 @@ import {
 import { JoseKey } from '@atproto/jwk-jose';
 import { ElastiCacheService } from '../elasticache/elasticache.service';
 import { createRequestLock } from '../auth-bluesky/stores/redlock';
+import { isAtprotoNetworkSealed } from './atproto-network';
 
 /**
  * Default OAuth scopes if ATPROTO_OAUTH_SCOPES env var is not set.
@@ -109,15 +110,18 @@ export async function initializeOAuthClient(
  * where the private PLC doesn't federate with public plc.directory.
  *
  * When the private PLC returns a non-ok response (e.g. 404 for BYOD DIDs),
- * the request falls through to the public plc.directory.
+ * the request falls through to the public plc.directory. On a sealed network
+ * (ATPROTO_SEALED_NETWORK=true) it does not: the private PLC's answer stands.
  *
  * @param didPlcUrl - The private PLC URL (e.g. "http://plc:2582"). If falsy, returns undefined.
  * @param fetchFn - The underlying fetch function to use (defaults to globalThis.fetch).
+ * @param sealed - When true, never fall through to the public plc.directory.
  * @returns A custom fetch function, or undefined if no didPlcUrl is provided.
  */
 export function createPlcFallbackFetch(
   didPlcUrl: string | undefined,
   fetchFn: typeof globalThis.fetch = globalThis.fetch,
+  sealed: boolean = isAtprotoNetworkSealed(),
 ): typeof globalThis.fetch | undefined {
   if (!didPlcUrl) {
     return undefined;
@@ -144,7 +148,7 @@ export function createPlcFallbackFetch(
     ) {
       const privateUrl = new URL(url.pathname + url.search, privatePlcOrigin);
       const privateResponse = await fetchFn(privateUrl.toString(), init);
-      if (privateResponse.ok) {
+      if (privateResponse.ok || sealed) {
         return privateResponse;
       }
       // Fall through to public PLC if private returns non-ok (e.g. 404 for BYOD DIDs)

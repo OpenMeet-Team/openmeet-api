@@ -194,6 +194,12 @@ PDS_CREDENTIAL_KEY_2=
 #   -H "Content-Type: application/json" -d '{"useCount": 999999}'
 PDS_INVITE_CODE=
 
+# Sealed atproto network: "true" turns off every fallback to the public network
+# (plc.directory) and refuses to start if a setting above or below names a public
+# atproto host. Only local and CI tests on a Snowglobe set it (they do it for you:
+# scripts/snowglobe/README.md). Leave unset everywhere else.
+# ATPROTO_SEALED_NETWORK=
+
 # ============================================================================
 # Contrail (AT Protocol appview) — public event/RSVP read layer + community
 # ============================================================================

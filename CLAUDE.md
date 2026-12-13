@@ -82,6 +82,9 @@ npm run test -- path/to/file.spec.ts
 # run the full 15 minute e2e test suite, specify files to test if we can to improve spped
 npm run test:e2e
 
+# AT Protocol work: test on a local Snowglobe (see "Testing AT Protocol changes" below)
+npm run snowglobe:test:atproto
+
 # Lint and fix
 npm run lint -- --fix
 
@@ -166,6 +169,30 @@ async findAll(tenantId: string) {
 - Run single file: `npm run test -- event.service.spec.ts`
 - CI mode: `npm run test:ci` (limited workers)
 
+### Testing AT Protocol changes (do this by default)
+
+Anything that touches atproto (PDS accounts, publishing events or RSVPs, identity and DID
+resolution, service auth, contrail) is tested on a local [Snowglobe](https://github.com/OpenMeet-Team/snowglobe):
+an atproto network of this checkout's own, with synthetic accounts. Do not deploy to test it, and
+do not point a local API or a test at bsky.social, plc.directory or any real PDS.
+
+```bash
+npm run snowglobe:test:atproto          # the atproto, PDS, contrail and seal specs (a few minutes)
+npm run snowglobe:test -- event group   # any other e2e specs, by path pattern; no pattern runs all
+npm run snowglobe:verify                # the isolation checks alone
+npm run snowglobe:down                  # when the work is finished: removes the stack and the Snowglobe
+```
+
+- Needs Docker and Node on Linux or WSL 2. On Windows run it from WSL
+  (`wsl -e bash -lc "cd /mnt/c/... && npm run snowglobe:test:atproto"`).
+- The first command brings everything up; a fresh workspace needs no `.env` and no `npm install`.
+- The stack is sealed: the API and tests have no route to the internet, public atproto names do
+  not resolve, and `ATPROTO_SEALED_NETWORK=true` turns off the API's fallbacks to `plc.directory`.
+  A test that needs the real network is wrong for this suite; say so instead of unsealing it.
+- Each checkout gets its own globe and compose project (`npm run snowglobe -- info`). The script
+  touches only those; never stop or remove another `snowglobe` or compose project.
+- Details, settings and limits: `scripts/snowglobe/README.md`.
+
 ### Testing OG Meta Tags (Link Previews)
 
 OG meta tags are served by `src/meta/meta.controller.ts` for bot crawlers (Slack, Discord, etc.).
@@ -212,13 +239,12 @@ Background jobs or setTimeout callbacks losing tenant context. Ensure tenantId i
 ### AT Protocol OAuth Failures (currently named "Bluesky")
 Check BLUESKY_KEY_* environment variables (to be renamed ATPROTO_KEY_*). Keys must be base64-encoded PKCS#8 private keys.
 
-### PDS Invite Code Exhausted (Local Dev)
-Error: `Provided invite code not available` or `502` errors from PDS when creating accounts.
+### PDS Invite Code Exhausted (Local Snowglobe)
+Error: `Provided invite code not available` when the API creates a PDS account in a Snowglobe run.
 
-Re-running `devnet-up.sh` generates a fresh invite code automatically (no need to take services down):
-```bash
-./scripts/devnet-up.sh
-```
+The script mints one code (100,000 uses) per Snowglobe and keeps it in `.snowglobe/invite.env`.
+Delete that file and run `npm run snowglobe:up` for a fresh one, or `npm run snowglobe:down` to
+start the whole network over.
 
 ### Migration Errors
 Run both base and tenant migrations:

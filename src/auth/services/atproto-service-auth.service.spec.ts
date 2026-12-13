@@ -606,6 +606,40 @@ describe('AtprotoServiceAuthService', () => {
         expect(MockedIdResolver).toHaveBeenCalledTimes(2);
       });
 
+      it('should not fall back to public PLC on a sealed network', async () => {
+        mockConfigService.get.mockImplementation((key: string) => {
+          if (key === 'SERVICE_DID') return 'did:web:api.openmeet.net';
+          if (key === 'DID_PLC_URL') return 'http://plc:2582';
+          return undefined;
+        });
+        MockedIdResolver.mockImplementation(() => ({
+          did: {
+            resolveAtprotoData: jest
+              .fn()
+              .mockRejectedValue(new Error('DID not found')),
+          },
+        }));
+
+        const before = process.env.ATPROTO_SEALED_NETWORK;
+        process.env.ATPROTO_SEALED_NETWORK = 'true';
+        try {
+          const token = makeJwt(validHeader, validPayload);
+
+          await expect(
+            service.verifyAndExchange(token, 'tenant1'),
+          ).rejects.toThrow(UnauthorizedException);
+
+          // Only the private PLC resolver was built: no public IdResolver()
+          expect(MockedIdResolver).toHaveBeenCalledTimes(1);
+          expect(MockedIdResolver).toHaveBeenCalledWith({
+            plcUrl: 'http://plc:2582',
+          });
+        } finally {
+          if (before === undefined) delete process.env.ATPROTO_SEALED_NETWORK;
+          else process.env.ATPROTO_SEALED_NETWORK = before;
+        }
+      });
+
       it('should not fall back to public PLC when DID_PLC_URL is not configured', async () => {
         // DID_PLC_URL is undefined (default in beforeEach)
         MockedIdResolver.mockImplementation(() => ({

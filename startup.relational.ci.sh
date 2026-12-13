@@ -15,26 +15,51 @@ npm run seed:run:prod
 # Note: Matrix setup is now deferred and will happen after Matrix starts
 echo "Matrix setup will be deferred until Matrix server is available..."
 
-# Setup PDS invite code BEFORE starting API (so API has it in environment)
-echo "Waiting for PDS to be ready..."
-/opt/wait-for-it.sh pds:3000 -t 60
-
-echo "Creating PDS invite code..."
-INVITE_RESPONSE=$(curl -sf -X POST "http://pds:3000/xrpc/com.atproto.server.createInviteCode" \
-  -H "Authorization: Basic $(echo -n 'admin:ci-pds-admin-password' | base64)" \
-  -H "Content-Type: application/json" \
-  -d '{"useCount": 999999}' 2>&1) || true
-
-if [ -n "$INVITE_RESPONSE" ]; then
-  PDS_INVITE_CODE=$(echo "$INVITE_RESPONSE" | jq -r '.code // empty')
-  if [ -n "$PDS_INVITE_CODE" ]; then
-    export PDS_INVITE_CODE
-    echo "PDS invite code created: $PDS_INVITE_CODE"
+# PDS: wait for it, and make sure the API has an invite code for custodial sign-ups.
+# PDS_URL, PDS_ADMIN_PASSWORD and (optionally) PDS_INVITE_CODE come from the environment;
+# `npm run snowglobe:test` supplies all three from the local Snowglobe, with its CA in
+# NODE_EXTRA_CA_CERTS.
+pds_curl() {
+  if [ -n "${NODE_EXTRA_CA_CERTS:-}" ]; then
+    curl -sf --cacert "$NODE_EXTRA_CA_CERTS" "$@"
   else
-    echo "WARNING: Failed to parse invite code from response: $INVITE_RESPONSE"
+    curl -sf "$@"
   fi
+}
+
+if [ -z "${PDS_URL:-}" ]; then
+  echo "WARNING: PDS_URL is not set; PDS-backed tests will be skipped"
 else
-  echo "WARNING: Failed to create PDS invite code (PDS may have invites disabled)"
+  echo "Waiting for PDS at $PDS_URL to be ready..."
+  PDS_READY=false
+  for _ in $(seq 1 90); do
+    if pds_curl "$PDS_URL/xrpc/_health" > /dev/null 2>&1; then
+      PDS_READY=true
+      break
+    fi
+    sleep 1
+  done
+  if [ "$PDS_READY" != "true" ]; then
+    echo "ERROR: PDS at $PDS_URL did not answer within 90s"
+    exit 1
+  fi
+
+  if [ -n "${PDS_INVITE_CODE:-}" ]; then
+    echo "Using the PDS invite code from the environment"
+  else
+    echo "Creating PDS invite code..."
+    INVITE_RESPONSE=$(pds_curl -X POST "$PDS_URL/xrpc/com.atproto.server.createInviteCode" \
+      -H "Authorization: Basic $(echo -n "admin:${PDS_ADMIN_PASSWORD}" | base64 -w 0)" \
+      -H "Content-Type: application/json" \
+      -d '{"useCount": 999999}' 2>&1) || true
+    PDS_INVITE_CODE=$(echo "$INVITE_RESPONSE" | jq -r '.code // empty' 2>/dev/null || true)
+    if [ -n "$PDS_INVITE_CODE" ]; then
+      export PDS_INVITE_CODE
+      echo "PDS invite code created"
+    else
+      echo "WARNING: Failed to create a PDS invite code (the PDS may have invites disabled)"
+    fi
+  fi
 fi
 
 # Start the API service in the background (with PDS_INVITE_CODE in environment)

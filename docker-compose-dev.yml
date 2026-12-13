@@ -6,9 +6,8 @@
 # Run migrations (first time or after pulling new migrations):
 #   docker compose -f docker-compose-dev.yml run --rm migrate
 #
-# With ATProto devnet (PDS + PLC + Jetstream + TAP):
-#   ./scripts/devnet-up.sh
-#   ./scripts/devnet-down.sh
+# AT Protocol testing runs in a stack of its own, on a local Snowglobe:
+#   npm run snowglobe:test:atproto     (scripts/snowglobe/README.md)
 
 services:
   postgres:

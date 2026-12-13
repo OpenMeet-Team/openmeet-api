@@ -1,0 +1,44 @@
+# The Snowglobe (https://github.com/OpenMeet-Team/snowglobe) that openmeet-api's local and CI
+# integration tests run against: one PDS, a PLC directory, a relay, Jetstream and Slingshot, all
+# on this machine. Nothing in it is on the real atproto network, and every account is synthetic.
+#
+# scripts/snowglobe/openmeet-snowglobe.mjs copies this file to .snowglobe/snowglobe.yml with the
+# globe's name filled in (one name per checkout, so two workspaces never share a network), and
+# runs `snowglobe up` on the copy. Edit this file, not the copy.
+globe: __GLOBE__
+
+pds:
+  - name: main                 # https://main.<globe>.local.snowglobe.at
+    image: ghcr.io/bluesky-social/pds:0.4.5037
+    bare_handles: true         # handles are <name>.<globe>.local.snowglobe.at
+    invites: required          # as in production: the API signs custodial accounts up with a code
+
+services:
+  jetstream: true
+  slingshot: true              # contrail's handle and DID lookups stay inside the network
+  pdsls: false
+  tap: false
+
+accounts:                      # synthetic logins, in <state>/accounts.env; passwords are generated
+  - alice@main
+  - bob@main
+  - organizer@main
+
+# What the API and its tests are told about the network. `snowglobe env --app openmeet` prints
+# these; the script writes them to .snowglobe/openmeet.env for the test stack.
+apps:
+  - name: openmeet
+    env:
+      PDS_URL: ${pds.main.url}
+      PDS_HOSTNAME: ${pds.main.host}
+      PDS_SERVICE_HANDLE_DOMAINS: .${domain}
+      DID_PLC_URL: ${services.plc.url}
+      CONTRAIL_PLC_URL: ${services.plc.url}
+      CONTRAIL_ALLOWED_PDS_ENDPOINTS: ${pds.main.url}
+      CONTRAIL_ALLOWED_HOSTS: ${pds.main.host}
+      CONTRAIL_JETSTREAM_URLS: ${services.jetstream.url}
+      CONTRAIL_SLINGSHOT_URL: ${services.slingshot.url}
+      CONTRAIL_RELAYS: ${services.relay.url}
+      OMSG_DOMAIN: ${domain}
+      OMSG_ACCOUNTS_FILE: ${accounts.file}
+      OMSG_CA_FILE: ${ca.file}

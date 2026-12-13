@@ -149,6 +149,31 @@ describe('BlueskyIdentityService', () => {
       expect(idResolverConstructorArgs[1]).toBeUndefined();
     });
 
+    it('should not fallback to public PLC on a sealed network', async () => {
+      // Arrange: Private PLC is configured and does not know the DID
+      mockConfigService.get.mockImplementation((key: string) => {
+        if (key === 'DID_PLC_URL') return 'https://plc.dev.opnmt.me';
+        return undefined;
+      });
+      mockResolveNoCheck.mockResolvedValue(null);
+
+      const before = process.env.ATPROTO_SEALED_NETWORK;
+      process.env.ATPROTO_SEALED_NETWORK = 'true';
+      try {
+        // Act + Assert: the lookup fails without a second, public resolver
+        await expect(service.resolveProfile('did:plc:test123')).rejects.toThrow(
+          'Could not resolve DID document',
+        );
+        expect(idResolverCallCount).toBe(1);
+        expect(idResolverConstructorArgs[0]).toEqual({
+          plcUrl: 'https://plc.dev.opnmt.me',
+        });
+      } finally {
+        if (before === undefined) delete process.env.ATPROTO_SEALED_NETWORK;
+        else process.env.ATPROTO_SEALED_NETWORK = before;
+      }
+    });
+
     it('should not fallback to public PLC when DID is found on private PLC', async () => {
       // Arrange: Private PLC is configured and DID is found
       mockConfigService.get.mockImplementation((key: string) => {

@@ -140,22 +140,18 @@ Run migrations after: initial setup, pulling code with new migrations, or schema
 npm run migration:reset
 ```
 
-### ATProto Devnet (Local Development)
+### AT Protocol testing on a local Snowglobe
 
-For local AT Protocol testing (PDS, PLC, Jetstream, TAP), use the [snowglobe](https://github.com/OpenMeet-Team/snowglobe) (formerly atproto-devnet) repo:
+AT Protocol features are tested against a [Snowglobe](https://github.com/OpenMeet-Team/snowglobe): an atproto network of this checkout's own (PDS, PLC directory, relay, Jetstream, Slingshot) on your machine. Nothing is deployed, no real account is used, and the test stack has no route to the internet. It needs Docker and Node, on Linux or WSL 2.
 
 ```bash
-# Clone devnet as a sibling directory (one-time setup)
-git clone https://github.com/OpenMeet-Team/snowglobe.git ../atproto-devnet
-
-# Start everything (generates fresh PDS invite code automatically)
-./scripts/devnet-up.sh
-
-# Stop everything
-./scripts/devnet-down.sh
+npm run snowglobe:test:atproto   # the atproto, PDS and contrail e2e specs (a few minutes)
+npm run snowglobe:test           # the whole e2e suite
+npm run snowglobe:verify         # prove the test network cannot reach outside
+npm run snowglobe:down           # remove the test stack and the Snowglobe
 ```
 
-The script automatically generates a fresh PDS invite code, updates `.env`, and restarts the API.
+[scripts/snowglobe/README.md](scripts/snowglobe/README.md) has the settings, how it is sealed, and its limits. CI runs the same commands.
 
 ### Testing
 
