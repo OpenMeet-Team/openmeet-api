@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { promises as dns } from 'dns';
 import { isIP } from 'net';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
+import { isAtprotoNetworkSealed } from '../utils/atproto-network';
 
 /**
  * Service for resolving Bluesky/ATProto identity information
@@ -303,7 +304,8 @@ export class BlueskyIdentityService {
           ]);
 
           // Fallback to public PLC for BYOD DIDs when using private PLC
-          if (!didDoc && didPlcUrl) {
+          // (never on a sealed network: the private PLC's answer stands)
+          if (!didDoc && didPlcUrl && !isAtprotoNetworkSealed()) {
             this.logger.debug(
               `DID not found on private PLC, trying public plc.directory for ${did}`,
             );

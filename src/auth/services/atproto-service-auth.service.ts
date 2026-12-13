@@ -17,6 +17,7 @@ import { UserService } from '../../user/user.service';
 import { ElastiCacheService } from '../../elasticache/elasticache.service';
 import { LoginResponseDto } from '../dto/login-response.dto';
 import { AuthProvidersEnum } from '../auth-providers.enum';
+import { isAtprotoNetworkSealed } from '../../utils/atproto-network';
 
 @Injectable()
 export class AtprotoServiceAuthService {
@@ -146,10 +147,11 @@ export class AtprotoServiceAuthService {
       resolvedPdsUrl = atprotoData.pds;
     } catch (error) {
       // Fallback to public PLC for BYOD/Bluesky DIDs when using private PLC
+      // (never on a sealed network: the private PLC's answer stands)
       const didPlcUrl = this.configService.get<string>('DID_PLC_URL', {
         infer: true,
       });
-      if (didPlcUrl) {
+      if (didPlcUrl && !isAtprotoNetworkSealed()) {
         this.logger.debug(
           `DID resolution failed on private PLC for ${iss}, trying public plc.directory`,
         );

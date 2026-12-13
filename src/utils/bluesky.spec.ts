@@ -23,6 +23,72 @@ describe('createPlcFallbackFetch', () => {
     expect(result).toBeInstanceOf(Function);
   });
 
+  describe('on a sealed network', () => {
+    const privatePlcUrl = 'https://plc.globe.local.snowglobe.at';
+    let sealedFetch: typeof globalThis.fetch;
+
+    beforeEach(() => {
+      sealedFetch = createPlcFallbackFetch(
+        privatePlcUrl,
+        mockGlobalFetch,
+        true,
+      )!;
+    });
+
+    it('should return the private PLC answer and never ask plc.directory when the DID is not found', async () => {
+      const notFoundResponse = new Response('Not Found', { status: 404 });
+      mockGlobalFetch.mockResolvedValueOnce(notFoundResponse);
+
+      const result = await sealedFetch('https://plc.directory/did:plc:unknown');
+
+      expect(result).toBe(notFoundResponse);
+      expect(mockGlobalFetch).toHaveBeenCalledTimes(1);
+      expect(mockGlobalFetch).toHaveBeenCalledWith(
+        'https://plc.globe.local.snowglobe.at/did:plc:unknown',
+        undefined,
+      );
+    });
+
+    it('should not ask plc.directory when the private PLC is down', async () => {
+      mockGlobalFetch.mockResolvedValueOnce(
+        new Response('Bad Gateway', { status: 502 }),
+      );
+
+      const result = await sealedFetch('https://plc.directory/did:plc:abc123');
+
+      expect(result.status).toBe(502);
+      expect(mockGlobalFetch).toHaveBeenCalledTimes(1);
+      expect(String(mockGlobalFetch.mock.calls[0][0])).not.toContain(
+        'plc.directory',
+      );
+    });
+
+    it('should surface a connection failure instead of falling back', async () => {
+      mockGlobalFetch.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+      await expect(
+        sealedFetch('https://plc.directory/did:plc:abc123'),
+      ).rejects.toThrow('ECONNREFUSED');
+      expect(mockGlobalFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('should read ATPROTO_SEALED_NETWORK when not told', async () => {
+      const before = process.env.ATPROTO_SEALED_NETWORK;
+      process.env.ATPROTO_SEALED_NETWORK = 'true';
+      try {
+        const fromEnv = createPlcFallbackFetch(privatePlcUrl, mockGlobalFetch)!;
+        mockGlobalFetch.mockResolvedValueOnce(
+          new Response('Not Found', { status: 404 }),
+        );
+        await fromEnv('https://plc.directory/did:plc:unknown');
+        expect(mockGlobalFetch).toHaveBeenCalledTimes(1);
+      } finally {
+        if (before === undefined) delete process.env.ATPROTO_SEALED_NETWORK;
+        else process.env.ATPROTO_SEALED_NETWORK = before;
+      }
+    });
+  });
+
   describe('when didPlcUrl is set', () => {
     const privatePlcUrl = 'http://plc:2582';
     let customFetch: typeof globalThis.fetch;
