@@ -2,7 +2,7 @@
 // Local atproto integration testing for openmeet-api, on a Snowglobe
 // (https://github.com/OpenMeet-Team/snowglobe) of this checkout's own.
 //
-//   node scripts/snowglobe/openmeet-snowglobe.mjs up        bring the Snowglobe up, write the env files
+//   node scripts/snowglobe/openmeet-snowglobe.mjs up        bring the Snowglobe up, write the env files, seal it
 //   node scripts/snowglobe/openmeet-snowglobe.mjs test [p]  run the e2e suite (or specs matching p) sealed
 //   node scripts/snowglobe/openmeet-snowglobe.mjs verify    prove the test network cannot reach outside
 //   node scripts/snowglobe/openmeet-snowglobe.mjs down      remove the test stack and the Snowglobe
@@ -223,6 +223,142 @@ function writeEnvFiles() {
   return { settings: s, state };
 }
 
+const sleep = (ms) => spawnSync(process.execPath, ['-e', `setTimeout(() => {}, ${ms})`]);
+// A small image the stack already uses (sg-gateway), for looking inside a network namespace.
+const PROBE_IMAGE = 'alpine/socat:1.8.0.3';
+const SEALED_LABEL = 'openmeet.snowglobe.sealed';
+
+/** This globe's containers (Snowglobe's compose project is the globe's name), as `docker inspect` gives them. */
+function globeContainers() {
+  const names = docker(['ps', '-a', '--filter', `label=com.docker.compose.project=${GLOBE}`, '--format', '{{.Names}}']).out.split(/\s+/).filter(Boolean);
+  if (!names.length) return [];
+  const r = docker(['inspect', ...names]);
+  if (r.code !== 0) fail(`docker inspect failed:\n${r.err}`);
+  return JSON.parse(r.out).map((c) => ({
+    name: c.Name.replace(/^\//, ''),
+    id: c.Id,
+    running: c.State.Running,
+    health: c.State.Health?.Status,
+    created: c.Created,
+    mode: c.HostConfig.NetworkMode,
+    networks: c.NetworkSettings.Networks ?? {},
+  }));
+}
+
+const networkInfo = (name) => {
+  const r = docker(['network', 'inspect', name]);
+  return r.code === 0 ? JSON.parse(r.out)[0] : null;
+};
+
+/** The routing table of a running container's network namespace, read from a throwaway container in it. */
+function routesOf(container) {
+  const r = docker(['run', '--rm', '--network', `container:${container}`, '--entrypoint', 'sh', PROBE_IMAGE, '-c', 'ip route && ip -6 route']);
+  return r.code === 0 ? r.out : null;
+}
+
+/**
+ * Seals the Snowglobe itself. `snowglobe up` puts the globe on an ordinary Docker network, with
+ * a route to the internet and a DNS that asks the machine's resolver for any name it does not
+ * know. Snowglobe needs that network's published ports once, to make the accounts and the
+ * invite code from this machine. After that nothing here does, so the network is made again
+ * as an `internal` one, with the same name, labels and aliases: Docker then gives its
+ * containers no route off the machine, forwards none of their DNS questions, and publishes
+ * none of their ports, and that holds across a container or Docker restart.
+ *
+ * Fails closed: the containers are stopped before the network is touched and started only on
+ * the internal one, so a failure half way leaves the globe down, not open.
+ */
+function sealGlobe() {
+  const net = networkInfo(SNOWGLOBE_NETWORK);
+  if (!net) fail(`no network ${SNOWGLOBE_NETWORK}: is the Snowglobe up?`);
+  if (net.Internal) return;
+  const all = globeContainers();
+  const mine = new Set(all.map((c) => c.id));
+  const strangers = Object.entries(net.Containers ?? {}).filter(([id]) => !mine.has(id)).map(([, c]) => c.Name);
+  if (strangers.length) fail(`cannot seal ${SNOWGLOBE_NETWORK}: ${strangers.join(', ')} is attached to it. Remove the e2e stack first (npm run snowglobe:down).`);
+
+  say(`sealing ${SNOWGLOBE_NETWORK}: making it an internal network (stops and starts this globe's containers)`);
+  const must = (args, what) => {
+    const r = docker(args);
+    if (r.code !== 0) fail(`${what} failed; the globe is left stopped, not open. npm run snowglobe:down removes it.\n${r.err.trim()}`);
+  };
+  const sharing = (c) => c.mode.startsWith('container:'); // lives in another container's namespace
+  const wasRunning = all.filter((c) => c.running);
+  for (const group of [wasRunning.filter(sharing), wasRunning.filter((c) => !sharing(c))])
+    if (group.length) must(['stop', '-t', '10', ...group.map((c) => c.name)], 'stopping the globe');
+  const attached = all.filter((c) => c.networks[SNOWGLOBE_NETWORK]);
+  for (const c of attached) must(['network', 'disconnect', '-f', SNOWGLOBE_NETWORK, c.name], `disconnecting ${c.name}`);
+  must(['network', 'rm', SNOWGLOBE_NETWORK], `removing ${SNOWGLOBE_NETWORK}`);
+  // The same labels, so Snowglobe (docker compose) still takes the network for its own and removes it on down.
+  const labels = { ...(net.Labels ?? {}), [SEALED_LABEL]: 'true' };
+  must(['network', 'create', '--internal', '--driver', net.Driver, ...Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]), SNOWGLOBE_NETWORK], `creating ${SNOWGLOBE_NETWORK} as an internal network`);
+  for (const c of attached) {
+    const aliases = (c.networks[SNOWGLOBE_NETWORK].Aliases ?? []).filter((a) => a !== c.name);
+    must(['network', 'connect', ...aliases.flatMap((a) => ['--alias', a]), SNOWGLOBE_NETWORK, c.name], `connecting ${c.name}`);
+  }
+  // In the order Snowglobe made them, with those that share a namespace after its owner.
+  const byAge = (a, b) => a.created.localeCompare(b.created);
+  for (const c of [...wasRunning.filter((c) => !sharing(c)).sort(byAge), ...wasRunning.filter(sharing).sort(byAge)]) must(['start', c.name], `starting ${c.name}`);
+  const deadline = Date.now() + 300_000;
+  for (;;) {
+    const now = globeContainers().filter((c) => wasRunning.some((w) => w.name === c.name));
+    const waiting = now.filter((c) => !c.running || (c.health && c.health !== 'healthy'));
+    if (!waiting.length) break;
+    if (Date.now() > deadline) fail(`after sealing, ${waiting.map((c) => `${c.name} (${c.running ? c.health : 'stopped'})`).join(', ')} did not come back healthy. npm run snowglobe:down removes the globe.`);
+    sleep(2000);
+  }
+  say(`sealed: ${SNOWGLOBE_NETWORK} is internal`);
+}
+
+/**
+ * What must hold whenever tests run, as a list of what does not. Looks at Docker's own records
+ * and at the routing table inside every running container of the globe (and the gateway's, when
+ * it runs). Contacts nothing.
+ */
+function sealProblems() {
+  const problems = [];
+  const net = networkInfo(SNOWGLOBE_NETWORK);
+  if (!net) return [`no network ${SNOWGLOBE_NETWORK}`];
+  if (!net.Internal) problems.push(`network ${SNOWGLOBE_NETWORK} is not internal`);
+  const all = globeContainers();
+  const ids = new Set(all.map((c) => c.id));
+  for (const c of all) {
+    const nets = Object.keys(c.networks);
+    if (c.mode.startsWith('container:')) {
+      if (!ids.has(c.mode.slice('container:'.length))) problems.push(`${c.name} shares the network of a container outside the globe`);
+    } else if (c.mode !== SNOWGLOBE_NETWORK || nets.some((n) => n !== SNOWGLOBE_NETWORK)) {
+      problems.push(`${c.name} is on ${[c.mode, ...nets].filter((n, i, a) => a.indexOf(n) === i).join(', ')}, not only ${SNOWGLOBE_NETWORK}`);
+    }
+    if (c.running && !c.mode.startsWith('container:')) {
+      const routes = routesOf(c.name);
+      if (routes === null) problems.push(`could not read the routes of ${c.name}`);
+      else if (/^default\b/m.test(routes)) problems.push(`${c.name} has a default route`);
+    }
+  }
+  // The forwarder: on the two internal networks and nothing else.
+  const gateway = `${PROJECT}-sg-gateway-1`;
+  const g = docker(['inspect', gateway]);
+  if (g.code === 0) {
+    const c = JSON.parse(g.out)[0];
+    const allowed = [`${PROJECT}_default`, SNOWGLOBE_NETWORK];
+    for (const n of Object.keys(c.NetworkSettings.Networks ?? {})) {
+      if (!allowed.includes(n)) problems.push(`${gateway} is on network ${n}`);
+      else if (!networkInfo(n)?.Internal) problems.push(`${gateway}'s network ${n} is not internal`);
+    }
+    if (c.State.Running) {
+      const routes = routesOf(gateway);
+      if (routes === null) problems.push(`could not read the routes of ${gateway}`);
+      else if (/^default\b/m.test(routes)) problems.push(`${gateway} has a default route`);
+    }
+  }
+  return problems;
+}
+
+function assertSealed(when) {
+  const problems = sealProblems();
+  if (problems.length) fail(`${when}: the Snowglobe is not sealed from the internet:\n  ${problems.join('\n  ')}\nnpm run snowglobe:down, then start again.`);
+}
+
 function up() {
   requireDocker();
   writeGlobeFile();
@@ -242,7 +378,10 @@ function up() {
       say(`snowglobe up exited ${r.code}, but the globe is running and seeded; continuing (see the note in scripts/snowglobe/README.md about the name check)`);
     }
   }
+  // The invite code is made through a published port, so before the seal.
   const { settings } = writeEnvFiles();
+  sealGlobe();
+  assertSealed('after up');
   say(`Snowglobe ${GLOBE} is up at ${settings.OMSG_DOMAIN} (PDS ${settings.PDS_URL}, PLC ${settings.DID_PLC_URL})`);
   say(`wrote ${API_ENV} and ${COMPOSE_ENV}`);
   return settings;
@@ -254,18 +393,24 @@ function test(patterns) {
   up();
   const env = { ...process.env, TEST_PATH_PATTERN: patterns.join('|') };
   say(`running e2e ${patterns.length ? `specs matching ${env.TEST_PATH_PATTERN}` : 'suite'} in compose project ${PROJECT}, sealed`);
+  // The forwarder first, alone, so its seal is checked before any OpenMeet container starts.
+  if (docker([...composeArgs(), 'up', '-d', '--build', 'sg-gateway', 'sg-names'], { inherit: true, env }).code !== 0) fail('could not start sg-gateway and sg-names');
+  assertSealed('before the tests');
   const r = docker([...composeArgs(), 'up', '--build', '--exit-code-from', 'api'], { inherit: true, env });
+  const after = sealProblems();
   // The API's own log, for a failure that the test output does not explain.
   docker(['cp', `${PROJECT}-api-1:/usr/src/app/prod.log`, join(WORK, 'prod.log')]);
   if (process.env.OPENMEET_SNOWGLOBE_KEEP === '1') say(`left the e2e stack up (OPENMEET_SNOWGLOBE_KEEP=1); npm run snowglobe:down removes it`);
   else docker([...composeArgs(), 'down', '-v', '--remove-orphans'], { inherit: true, env });
+  if (after.length) fail(`the seal did not hold through the run, so the result does not count:\n  ${after.join('\n  ')}`);
   say(r.code === 0 ? 'e2e passed' : `e2e failed (exit ${r.code}); the API log is ${join(WORK, 'prod.log')}`);
   process.exit(r.code);
 }
 
 /**
  * Negative tests of the seal, from outside the containers. Starts only the gateway and the DNS
- * container (the namespace the API runs in), and checks that namespace. Contacts no real host:
+ * container (the namespace the API runs in), and checks that namespace, the gateway's and
+ * every Snowglobe container's. Contacts no real host:
  * the one address it dials, 203.0.113.1, is reserved for documentation (RFC 5737).
  */
 function verify() {
@@ -283,7 +428,7 @@ function verify() {
   const curl = (url) => inNames('curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '8', '--cacert', '/tmp/ca.crt', url);
   docker(['cp', settings.OMSG_CA_FILE, `${names}:/tmp/ca.crt`]);
   // dnsmasq waits for the gateway's address before it answers.
-  for (let i = 0; i < 30 && inNames('getent', 'hosts', `plc.${domain}`).code !== 0; i++) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']);
+  for (let i = 0; i < 30 && inNames('getent', 'hosts', `plc.${domain}`).code !== 0; i++) sleep(1000);
 
   // 1. The network the API is on has no route out.
   const net = docker(['network', 'inspect', '-f', '{{.Internal}}', `${PROJECT}_default`]).out.trim();
@@ -309,7 +454,31 @@ function verify() {
   const plc = curl(`${settings.DID_PLC_URL}/_health`);
   check('the PLC answers', plc.out === '200', `HTTP ${plc.out} ${plc.err.trim()}`);
 
-  // 4. With the PLC down nothing stands in for it: no public directory is reachable.
+  // 4. The Snowglobe's own containers and the forwarder are sealed too. Each is looked at from
+  // a throwaway container in its network namespace, with its DNS settings.
+  const globeNet = networkInfo(SNOWGLOBE_NETWORK);
+  check(`network ${SNOWGLOBE_NETWORK} is internal`, globeNet?.Internal === true, `Internal=${globeNet?.Internal}`);
+  const published = docker(['ps', '--filter', `label=com.docker.compose.project=${GLOBE}`, '--format', '{{.Names}} {{.Ports}}']).out.split('\n').filter((l) => l.includes('->'));
+  check('no port of the Snowglobe is published on this machine', published.length === 0, published.join('; '));
+  const publicNames = ['plc.directory', 'bsky.social', 'example.com'];
+  const probe = (container) => {
+    const script = `ip route; ip -6 route; echo ---; for h in ${publicNames.join(' ')}; do getent hosts $h; done; echo ---; curl -sS -o /dev/null --max-time 4 https://203.0.113.1/ 2>&1; echo "dial=$?"`;
+    const r = docker(['run', '--rm', '--network', `container:${container}`, '--entrypoint', 'sh', `${PROJECT}-sg-names`, '-c', script]);
+    const [routes = '', resolved = '', dial = ''] = r.out.split('---');
+    return { ran: r.code === 0 && /dial=\d+/.test(dial), routes, resolved: resolved.trim(), dialed: /dial=0\b/.test(dial) };
+  };
+  const sealedContainer = (container) => {
+    const p = probe(container);
+    check(`${container}: no default route`, p.ran && !/^default\b/m.test(p.routes), p.ran ? p.routes.trim().replace(/\n/g, '; ') : 'probe did not run');
+    check(`${container}: ${publicNames.join(', ')} do not resolve`, p.ran && p.resolved === '', p.resolved.replace(/\n/g, '; '));
+    check(`${container}: an address outside the machine is unreachable`, p.ran && !p.dialed);
+  };
+  for (const c of globeContainers().filter((c) => c.running && !c.mode.startsWith('container:'))) sealedContainer(c.name);
+  sealedContainer(`${PROJECT}-sg-gateway-1`);
+  const leftover = sealProblems();
+  check('the seal checks that guard every test run pass', leftover.length === 0, leftover.join('; '));
+
+  // 5. With the PLC down nothing stands in for it: no public directory is reachable.
   const plcContainer = `${GLOBE}-plc-1`;
   say(`stopping ${plcContainer} (this checkout's own PLC) for the fallback check`);
   docker(['stop', plcContainer]);
@@ -323,9 +492,11 @@ function verify() {
     let healthy = false;
     for (let i = 0; i < 60 && !healthy; i++) {
       healthy = docker(['inspect', '-f', '{{.State.Health.Status}}', plcContainer]).out.trim() === 'healthy';
-      if (!healthy) spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']);
+      if (!healthy) sleep(1000);
     }
     check('the PLC is back and healthy', healthy);
+    const again = routesOf(plcContainer);
+    check('the restarted PLC still has no default route', again !== null && !/^default\b/m.test(again), (again ?? 'could not read').trim().replace(/\n/g, '; '));
   }
 
   if (process.env.OPENMEET_SNOWGLOBE_KEEP !== '1') docker([...composeArgs(), 'down', '-v', '--remove-orphans'], { inherit: true });

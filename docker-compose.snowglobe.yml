@@ -13,6 +13,9 @@
 #     nginx, so the API reaches the PDS, the PLC, Jetstream and Slingshot at their https names,
 #     and port 1080 to the Snowglobe's mail catcher, where the tests read what the PDS sends
 #     (a password reset). It forwards nothing else, so nothing beyond them is reachable.
+#   - `snowglobe`, the Snowglobe's own network, is internal too: the script makes it so after
+#     `snowglobe up` has seeded the globe, and checks it before and after every run. So the
+#     gateway, on two internal networks, has no route out either.
 #   - sg-names answers DNS for names under the Snowglobe's domain with the gateway's address and
 #     refuses every other name, so plc.directory, bsky.social and the rest do not resolve.
 #     The API runs in its network namespace (as Slingshot does in a Snowglobe).
