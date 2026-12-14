@@ -36,6 +36,7 @@ import { UpdateEventDto } from '../dto/update-event.dto';
 import { RecurrenceFrequency } from '../../event-series/interfaces/recurrence-frequency.enum';
 import { BlueskyIdService } from '../../bluesky/bluesky-id.service';
 import { AtprotoPublisherService } from '../../atproto-publisher/atproto-publisher.service';
+import { SessionResult } from '../../pds/pds-session.service';
 
 describe('EventManagementService', () => {
   let service: EventManagementService;
@@ -373,6 +374,49 @@ describe('EventManagementService', () => {
       const event = await service.create(createEventDto, mockUser.id);
       expect(event).toBeDefined();
       expect(mockRepository.save).toHaveBeenCalled();
+    });
+
+    it('should publish a new public event with the session the pre-flight checked', async () => {
+      // A second login after the save could be refused: the publish must
+      // use the session the pre-flight saw working.
+      const publisher = service[
+        'atprotoPublisherService'
+      ] as jest.Mocked<AtprotoPublisherService>;
+      const checked = { did: 'did:plc:test', source: 'cache' } as SessionResult;
+      publisher.ensurePublishingCapability.mockResolvedValueOnce({
+        did: 'did:plc:test',
+        required: true,
+        session: checked,
+      });
+      const publicEvent = {
+        ...findOneMockEventEntity,
+        visibility: EventVisibility.Public,
+        status: EventStatus.Published,
+        sourceType: null,
+      } as EventEntity;
+      jest.spyOn(mockRepository, 'save').mockResolvedValue(publicEvent);
+      jest.spyOn(mockRepository, 'findOne').mockResolvedValue(publicEvent);
+
+      await service.create(
+        {
+          name: 'Public Event',
+          description: 'Public Event Description',
+          startDate: new Date(),
+          type: EventType.InPerson,
+          visibility: EventVisibility.Public,
+          status: EventStatus.Published,
+          categories: [],
+          timeZone: 'UTC',
+        } as CreateEventDto,
+        mockUser.id,
+      );
+
+      expect(publisher.ensurePublishingCapability).toHaveBeenCalled();
+      expect(publisher.publishEvent).toHaveBeenCalledWith(
+        expect.anything(),
+        'test-tenant',
+        { session: checked },
+      );
     });
 
     it('should NOT auto-RSVP the creator as Host attendee', async () => {

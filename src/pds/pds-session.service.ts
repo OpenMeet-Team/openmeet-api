@@ -37,12 +37,29 @@ export interface SessionResult {
   source: 'cache' | 'fresh' | 'oauth';
 }
 
+/** Options for getting a session. */
+export interface SessionLookupOptions {
+  /**
+   * Called when the PDS refuses the password OpenMeet holds for this account
+   * (the case that marks it signed out). A caller about to save acts on this
+   * directly: the mark lives in the cache, which may drop it.
+   */
+  onPasswordRefused?: () => void;
+}
+
+/** What checkHeldAccountSession found. */
+export interface HeldAccountSession {
+  session: SessionResult | null;
+  /** The PDS refused the password OpenMeet holds. */
+  refused: boolean;
+}
+
 /** Cache TTL for PDS sessions: 15 minutes */
 const SESSION_CACHE_TTL_SECONDS = 900;
 
 /**
- * How long a signed-out mark lasts without a new refusal: 7 days. A lost or
- * expired mark is found again by the next write that needs the session.
+ * How long a signed-out mark lasts without a new refusal: 7 days. The mark
+ * only tells /auth/me; a lost one is set again by the next refused login.
  */
 const SIGNED_OUT_MARK_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -100,6 +117,7 @@ export class PdsSessionService {
   async getSessionForUser(
     tenantId: string,
     userUlid: string,
+    options?: SessionLookupOptions,
   ): Promise<SessionResult | null> {
     // Look up the user's AT Protocol identity
     const identity = await this.userAtprotoIdentityService.findByUserUlid(
@@ -112,7 +130,7 @@ export class PdsSessionService {
       return null;
     }
 
-    return this.getSessionForIdentity(tenantId, identity);
+    return this.getSessionForIdentity(tenantId, identity, options);
   }
 
   /**
@@ -141,36 +159,30 @@ export class PdsSessionService {
   }
 
   /**
-   * Whether this account is marked signed out: its PDS refused the password
-   * OpenMeet holds. Only meaningful while OpenMeet holds the account.
+   * Before saving an action that will write a record for this person, when
+   * OpenMeet holds their password: the session to write it with, and whether
+   * the PDS refused that password. Null when OpenMeet does not hold the
+   * account. No session and not refused is a passing error, such as the PDS
+   * being down (the action goes ahead, as before).
    */
-  async isSignedOut(tenantId: string, did: string): Promise<boolean> {
-    return !!(await this.elastiCacheService.get(
-      signedOutMarkKey(tenantId, did),
-    ));
-  }
-
-  /**
-   * Before saving an action that will write a record for this person: when
-   * OpenMeet holds their password, whether it has stopped working. Gets the
-   * session (from the cache, or by logging in, which marks a refusal), so the
-   * action can be refused before anything is saved. False when OpenMeet does
-   * not hold the account, and on passing errors such as the PDS being down
-   * (the action goes ahead, as before).
-   */
-  async isHeldAccountSignedOut(
+  async checkHeldAccountSession(
     tenantId: string,
     userUlid: string,
-  ): Promise<boolean> {
+  ): Promise<HeldAccountSession | null> {
     const identity = await this.userAtprotoIdentityService.findByUserUlid(
       tenantId,
       userUlid,
     );
     if (!identity?.isCustodial || !identity.pdsCredentials) {
-      return false;
+      return null;
     }
-    const session = await this.getSessionForIdentity(tenantId, identity);
-    return !session && (await this.isSignedOut(tenantId, identity.did));
+    const result: HeldAccountSession = { session: null, refused: false };
+    result.session = await this.getSessionForIdentity(tenantId, identity, {
+      onPasswordRefused: () => {
+        result.refused = true;
+      },
+    });
+    return result;
   }
 
   /**
@@ -267,6 +279,7 @@ export class PdsSessionService {
       isCustodial: boolean;
       takeOwnershipStatus: TakeOwnershipStatus | null;
     },
+    options?: SessionLookupOptions,
   ): Promise<SessionResult | null> {
     // Case 1: OAuth user (non-custodial) - delegate to BlueskyService
     if (!identity.isCustodial) {
@@ -283,14 +296,18 @@ export class PdsSessionService {
 
     // Case 3: Custodial account with credentials
     // TypeScript knows pdsCredentials is not null at this point
-    return this.handleCustodialSession(tenantId, {
-      id: identity.id,
-      did: identity.did,
-      handle: identity.handle,
-      pdsUrl: identity.pdsUrl,
-      pdsCredentials: identity.pdsCredentials,
-      takeOwnershipStatus: identity.takeOwnershipStatus,
-    });
+    return this.handleCustodialSession(
+      tenantId,
+      {
+        id: identity.id,
+        did: identity.did,
+        handle: identity.handle,
+        pdsUrl: identity.pdsUrl,
+        pdsCredentials: identity.pdsCredentials,
+        takeOwnershipStatus: identity.takeOwnershipStatus,
+      },
+      options,
+    );
   }
 
   /**
@@ -336,6 +353,7 @@ export class PdsSessionService {
       pdsCredentials: string;
       takeOwnershipStatus: TakeOwnershipStatus | null;
     },
+    options?: SessionLookupOptions,
   ): Promise<SessionResult | null> {
     const cacheKey = this.getCacheKey(tenantId, identity.did);
 
@@ -367,7 +385,7 @@ export class PdsSessionService {
     }
 
     // No cache hit or stale cache - create fresh session
-    return this.createFreshCustodialSession(tenantId, identity);
+    return this.createFreshCustodialSession(tenantId, identity, options);
   }
 
   /**
@@ -383,6 +401,7 @@ export class PdsSessionService {
       pdsCredentials: string;
       takeOwnershipStatus: TakeOwnershipStatus | null;
     },
+    options?: SessionLookupOptions,
   ): Promise<SessionResult | null> {
     try {
       // Decrypt the credentials
@@ -411,13 +430,15 @@ export class PdsSessionService {
         }
         // The PDS refused the password itself, and no take-over through
         // OpenMeet explains it: the person changed it (or turned on email
-        // sign-in codes) outside OpenMeet. Mark them signed out, so writes
-        // that need a record are refused and /auth/me says so. The password
-        // is kept: a later login that works clears the mark.
+        // sign-in codes) outside OpenMeet. Tell the caller, so a write that
+        // needs a record is refused, and mark them signed out, so /auth/me
+        // says so. The password is kept: a later login that works clears
+        // the mark.
         if (
           isStoredPasswordRefused(error) &&
           identity.takeOwnershipStatus === null
         ) {
+          options?.onPasswordRefused?.();
           await this.elastiCacheService.set(
             signedOutMarkKey(tenantId, identity.did),
             new Date().toISOString(),

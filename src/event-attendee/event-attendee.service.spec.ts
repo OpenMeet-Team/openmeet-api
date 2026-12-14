@@ -20,6 +20,7 @@ import { EventSourceType } from '../core/constants/source-type.constant';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AtprotoPublisherService } from '../atproto-publisher/atproto-publisher.service';
 import { AtprotoSignInRequiredException } from '../pds/atproto-sign-in-required.exception';
+import { SessionResult } from '../pds/pds-session.service';
 
 describe('EventAttendeeService', () => {
   let service: EventAttendeeService;
@@ -1143,6 +1144,68 @@ describe('EventAttendeeService', () => {
         EventAttendeeStatus.Confirmed,
       );
       expect(mockRepository.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the session checked before the save', () => {
+    // A second login after the save could be refused: the publish must use
+    // the session the check saw working.
+    let publisher: jest.Mocked<AtprotoPublisherService>;
+    const checked = { did: 'did:plc:held', source: 'cache' } as SessionResult;
+
+    beforeEach(() => {
+      publisher = module.get(
+        AtprotoPublisherService,
+      ) as jest.Mocked<AtprotoPublisherService>;
+      publisher.assertRsvpCanPublish.mockResolvedValue(checked);
+      mockUserService.findBySlug.mockResolvedValue({
+        ...mockUser,
+        provider: 'local',
+      } as UserEntity);
+    });
+
+    afterEach(() => {
+      publisher.assertRsvpCanPublish.mockResolvedValue(undefined);
+    });
+
+    it('should publish a new RSVP with it', async () => {
+      const createDto = {
+        event: { ...mockEvent, sourceType: null } as EventEntity,
+        user: mockUser as UserEntity,
+        status: EventAttendeeStatus.Confirmed,
+      };
+      const saved = { id: 1, ...createDto };
+      mockRepository.create.mockReturnValue(createDto);
+      mockRepository.save.mockResolvedValue(saved);
+      mockRepository.findOne.mockResolvedValue(saved);
+
+      await service.create(createDto);
+
+      expect(publisher.publishRsvp).toHaveBeenCalledWith(
+        saved,
+        'test-tenant',
+        checked,
+      );
+    });
+
+    it('should publish attending again after a cancel with it', async () => {
+      const cancelled = {
+        ...mockConfirmedAttendee,
+        status: EventAttendeeStatus.Cancelled,
+        event: { ...mockEvent, sourceType: null } as EventEntity,
+      };
+      mockQueryBuilder.getOne.mockResolvedValueOnce(cancelled);
+      mockRepository.save.mockImplementation((attendee) =>
+        Promise.resolve(attendee),
+      );
+
+      await service.reactivateEventAttendanceBySlug('test-event', 'test-user');
+
+      expect(publisher.publishRsvp).toHaveBeenCalledWith(
+        expect.objectContaining({ status: EventAttendeeStatus.Confirmed }),
+        'test-tenant',
+        checked,
+      );
     });
   });
 

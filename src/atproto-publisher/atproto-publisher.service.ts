@@ -1,5 +1,9 @@
 import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
-import { PdsSessionService } from '../pds/pds-session.service';
+import {
+  HeldAccountSession,
+  PdsSessionService,
+  SessionResult,
+} from '../pds/pds-session.service';
 import { BlueskyService } from '../bluesky/bluesky.service';
 import { BlueskyRsvpService } from '../bluesky/bluesky-rsvp.service';
 import { AtprotoIdentityService } from '../atproto-identity/atproto-identity.service';
@@ -86,12 +90,17 @@ export class AtprotoPublisherService {
    *
    * @param tenantId - The tenant ID
    * @param user - User data (ulid, slug, email)
-   * @returns The identity with required flag, or null if user has no identity
+   * @returns The identity with required flag and the checked session (pass it
+   * to publishEvent), or null if user has no identity
    */
   async ensurePublishingCapability(
     tenantId: string,
     user: { ulid: string; slug: string; email?: string | null },
-  ): Promise<{ did: string; required: boolean } | null> {
+  ): Promise<{
+    did: string;
+    required: boolean;
+    session: SessionResult;
+  } | null> {
     try {
       // Step 1: Try to ensure user has AT Protocol identity (may create lazily)
       const identity = await this.atprotoIdentityService.ensureIdentityForUser(
@@ -109,18 +118,21 @@ export class AtprotoPublisherService {
       }
 
       // Step 2: Verify we can get a session
+      const signIn = { refused: false };
       const session = await this.pdsSessionService.getSessionForUser(
         tenantId,
         user.ulid,
+        {
+          onPasswordRefused: () => {
+            signIn.refused = true;
+          },
+        },
       );
 
       if (!session) {
         // OpenMeet holds this account and its PDS refused the password:
         // refuse, rather than create the event without its record.
-        if (
-          identity.isCustodial &&
-          (await this.pdsSessionService.isSignedOut(tenantId, identity.did))
-        ) {
+        if (signIn.refused) {
           throw new AtprotoSignInRequiredException();
         }
         this.logger.warn(
@@ -133,7 +145,7 @@ export class AtprotoPublisherService {
         `Pre-flight check passed: User ${user.ulid} can publish to AT Protocol (DID: ${identity.did})`,
       );
 
-      return { did: identity.did, required: true };
+      return { did: identity.did, required: true, session };
     } catch (error) {
       if (error instanceof AtprotoSignInRequiredException) {
         throw error;
@@ -188,6 +200,8 @@ export class AtprotoPublisherService {
    * Lets the RSVP go ahead in every other case, including when the check
    * itself fails.
    *
+   * @returns The session it checked, if any: pass it to publishRsvp, so the
+   * record is written with it rather than with a second login.
    * @throws AtprotoSignInRequiredException
    */
   async assertRsvpCanPublish(
@@ -195,7 +209,7 @@ export class AtprotoPublisherService {
     userUlid: string | null | undefined,
     event: EventEntity | null | undefined,
     status: EventAttendeeStatus | null | undefined,
-  ): Promise<void> {
+  ): Promise<SessionResult | undefined> {
     if (
       !userUlid ||
       !status ||
@@ -206,9 +220,9 @@ export class AtprotoPublisherService {
       return;
     }
 
-    let signedOut = false;
+    let checked: HeldAccountSession | null = null;
     try {
-      signedOut = await this.pdsSessionService.isHeldAccountSignedOut(
+      checked = await this.pdsSessionService.checkHeldAccountSession(
         tenantId,
         userUlid,
       );
@@ -218,13 +232,14 @@ export class AtprotoPublisherService {
         { tenantId, error: error instanceof Error ? error.message : error },
       );
     }
-    if (signedOut) {
+    if (checked?.refused) {
       this.logger.warn(
         `Refused an RSVP for user ${userUlid}: signed out of their AT Protocol account`,
         { tenantId },
       );
       throw new AtprotoSignInRequiredException();
     }
+    return checked?.session ?? undefined;
   }
 
   /**
@@ -284,13 +299,14 @@ export class AtprotoPublisherService {
    *
    * @param event - The event to publish
    * @param tenantId - The tenant ID
+   * @param options.session - The session ensurePublishingCapability checked
    * @returns PublishResult with atprotoUri and atprotoRkey on success
    * @throws Error if PDS is unavailable or publish fails
    */
   publishEvent(
     event: EventEntity,
     tenantId: string,
-    options?: { force?: boolean },
+    options?: { force?: boolean; session?: SessionResult },
   ): PublishResult | Promise<PublishResult> {
     // Synchronous eligibility checks - return immediately if not eligible
     if (!this.shouldPublishEvent(event)) {
@@ -308,7 +324,7 @@ export class AtprotoPublisherService {
     }
 
     // Async publish to PDS
-    return this.doPublishEvent(event, tenantId);
+    return this.doPublishEvent(event, tenantId, options?.session);
   }
 
   /**
@@ -320,6 +336,7 @@ export class AtprotoPublisherService {
   private async doPublishEvent(
     event: EventEntity,
     tenantId: string,
+    checkedSession?: SessionResult,
   ): Promise<PublishResult> {
     const isUpdate = !!event.atprotoUri;
 
@@ -348,10 +365,11 @@ export class AtprotoPublisherService {
 
     let session;
     try {
-      session = await this.pdsSessionService.getSessionForUser(
-        tenantId,
-        userUlid,
-      );
+      // The session checked before the save, if any: a second login could
+      // be refused after the event was saved.
+      session =
+        checkedSession ??
+        (await this.pdsSessionService.getSessionForUser(tenantId, userUlid));
     } catch (error) {
       if (error instanceof SessionUnavailableError) {
         this.logger.warn(
@@ -511,12 +529,14 @@ export class AtprotoPublisherService {
    *
    * @param attendee - The attendee/RSVP to publish
    * @param tenantId - The tenant ID
+   * @param checkedSession - The session assertRsvpCanPublish checked
    * @returns PublishResult with atprotoUri and atprotoRkey on success
    * @throws Error if PDS is unavailable or publish fails
    */
   publishRsvp(
     attendee: EventAttendeesEntity,
     tenantId: string,
+    checkedSession?: SessionResult,
   ): PublishResult | Promise<PublishResult> {
     const event = attendee.event;
 
@@ -535,7 +555,7 @@ export class AtprotoPublisherService {
       return { action: 'skipped' };
     }
 
-    return this.doPublishRsvp(attendee, tenantId);
+    return this.doPublishRsvp(attendee, tenantId, checkedSession);
   }
 
   /**
@@ -544,6 +564,7 @@ export class AtprotoPublisherService {
   private async doPublishRsvp(
     attendee: EventAttendeesEntity,
     tenantId: string,
+    checkedSession?: SessionResult,
   ): Promise<PublishResult> {
     const event = attendee.event;
 
@@ -561,10 +582,11 @@ export class AtprotoPublisherService {
 
     let session;
     try {
-      session = await this.pdsSessionService.getSessionForUser(
-        tenantId,
-        userUlid,
-      );
+      // The session checked before the save, if any: a second login could
+      // be refused after the RSVP was saved.
+      session =
+        checkedSession ??
+        (await this.pdsSessionService.getSessionForUser(tenantId, userUlid));
     } catch (error) {
       if (error instanceof SessionUnavailableError) {
         this.logger.warn(

@@ -656,15 +656,17 @@ describe('PdsSessionService', () => {
     };
 
     it.each(['AuthenticationRequired', 'AuthFactorTokenRequired'])(
-      'should mark the account signed out on a 401 %s, keeping the password',
+      'should tell the caller and mark the account signed out on a 401 %s, keeping the password',
       async (atError) => {
         arrange();
         mockPdsAccountService.createSession.mockRejectedValue(refused(atError));
+        const onPasswordRefused = jest.fn();
 
         await expect(
-          service.getSessionForUser(tenantId, userUlid),
+          service.getSessionForUser(tenantId, userUlid, { onPasswordRefused }),
         ).resolves.toBeNull();
 
+        expect(onPasswordRefused).toHaveBeenCalledTimes(1);
         expect(mockElastiCacheService.set).toHaveBeenCalledWith(
           markKey,
           expect.any(String),
@@ -683,9 +685,13 @@ describe('PdsSessionService', () => {
     ])('should not mark anyone signed out on %s', async (_label, error) => {
       arrange();
       mockPdsAccountService.createSession.mockRejectedValue(error);
+      const onPasswordRefused = jest.fn();
 
-      await service.getSessionForUser(tenantId, userUlid);
+      await service.getSessionForUser(tenantId, userUlid, {
+        onPasswordRefused,
+      });
 
+      expect(onPasswordRefused).not.toHaveBeenCalled();
       expect(mockElastiCacheService.set).not.toHaveBeenCalled();
     });
 
@@ -694,9 +700,13 @@ describe('PdsSessionService', () => {
       mockPdsAccountService.createSession.mockRejectedValue(
         refused('AuthenticationRequired'),
       );
+      const onPasswordRefused = jest.fn();
 
-      await service.getSessionForUser(tenantId, userUlid);
+      await service.getSessionForUser(tenantId, userUlid, {
+        onPasswordRefused,
+      });
 
+      expect(onPasswordRefused).not.toHaveBeenCalled();
       expect(mockElastiCacheService.set).not.toHaveBeenCalled();
     });
 
@@ -714,38 +724,58 @@ describe('PdsSessionService', () => {
       expect(mockElastiCacheService.del).toHaveBeenCalledWith(markKey);
     });
 
-    describe('isHeldAccountSignedOut()', () => {
-      it('should be true when the PDS refuses the held password', async () => {
+    describe('checkHeldAccountSession()', () => {
+      it('should report the refusal from the login itself, though the cache dropped the mark', async () => {
         arrange();
         mockPdsAccountService.createSession.mockRejectedValue(
           refused('AuthenticationRequired'),
         );
-        mockElastiCacheService.get.mockImplementation((key) =>
-          Promise.resolve(key === markKey ? new Date().toISOString() : null),
-        );
+        // The mark is written but never read back: Redis lost it
+        mockElastiCacheService.get.mockResolvedValue(null);
 
         await expect(
-          service.isHeldAccountSignedOut(tenantId, userUlid),
-        ).resolves.toBe(true);
+          service.checkHeldAccountSession(tenantId, userUlid),
+        ).resolves.toEqual({ session: null, refused: true });
       });
 
-      it('should be false on a passing error, so the action goes ahead', async () => {
+      it('should not report a refusal on a passing error, so the action goes ahead', async () => {
         arrange();
         mockPdsAccountService.createSession.mockRejectedValue(
           new PdsApiError('Bad Gateway', 502),
         );
 
         await expect(
-          service.isHeldAccountSignedOut(tenantId, userUlid),
-        ).resolves.toBe(false);
+          service.checkHeldAccountSession(tenantId, userUlid),
+        ).resolves.toEqual({ session: null, refused: false });
       });
 
-      it('should be false, without a PDS call, when OpenMeet does not hold the account', async () => {
+      it('should hand back the session it checked when the password works', async () => {
+        arrange();
+        mockPdsAccountService.createSession.mockResolvedValue({
+          did: testDid,
+          handle: testHandle,
+          accessJwt: 'access',
+          refreshJwt: 'refresh',
+        });
+
+        const checked = await service.checkHeldAccountSession(
+          tenantId,
+          userUlid,
+        );
+
+        expect(checked?.refused).toBe(false);
+        expect(checked?.session).toMatchObject({
+          did: testDid,
+          source: 'fresh',
+        });
+      });
+
+      it('should be null, without a PDS call, when OpenMeet does not hold the account', async () => {
         arrange({ isCustodial: false, pdsCredentials: null });
 
         await expect(
-          service.isHeldAccountSignedOut(tenantId, userUlid),
-        ).resolves.toBe(false);
+          service.checkHeldAccountSession(tenantId, userUlid),
+        ).resolves.toBeNull();
         expect(mockPdsAccountService.createSession).not.toHaveBeenCalled();
         expect(mockBlueskyService.resumeSession).not.toHaveBeenCalled();
       });

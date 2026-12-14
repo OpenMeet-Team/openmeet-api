@@ -52,6 +52,7 @@ import { AtprotoPublisherService } from '../../atproto-publisher/atproto-publish
 import { markAtprotoSynced } from '../../atproto-publisher/atproto-sync.utils';
 import { SyncAtprotoResponseDto } from '../dto/sync-atproto-response.dto';
 import { TID } from '@atproto/common-web';
+import { SessionResult } from '../../pds/pds-session.service';
 
 @Injectable({ scope: Scope.REQUEST })
 export class EventManagementService {
@@ -277,6 +278,8 @@ export class EventManagementService {
     }
 
     let createdEvent;
+    // The session the pre-flight checked, reused to publish after the save
+    let checkedSession: SessionResult | undefined;
 
     // If this is a Bluesky event and it's being published, create it in Bluesky first
     // Only sync public events to Bluesky (defense in depth - validation above should catch this)
@@ -397,14 +400,16 @@ export class EventManagementService {
         // Attempt to ensure AT Protocol publishing capability
         // If user doesn't have an identity, that's fine - event will be created but not published
         // If user HAS an identity but we can't get a session, that's also logged but not fatal
-        await this.atprotoPublisherService.ensurePublishingCapability(
-          this.request.tenantId,
-          {
-            ulid: user.ulid,
-            slug: user.slug,
-            email: user.email,
-          },
-        );
+        const capability =
+          await this.atprotoPublisherService.ensurePublishingCapability(
+            this.request.tenantId,
+            {
+              ulid: user.ulid,
+              slug: user.slug,
+              email: user.email,
+            },
+          );
+        checkedSession = capability?.session;
         // Note: We don't throw if this returns null - user can still create events
         // The publishEvent call later will handle the actual publishing decision
       }
@@ -492,6 +497,7 @@ export class EventManagementService {
       const publishResult = await this.atprotoPublisherService.publishEvent(
         eventToPublish,
         this.request.tenantId,
+        { session: checkedSession },
       );
 
       if (
