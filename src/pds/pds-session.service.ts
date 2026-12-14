@@ -17,7 +17,11 @@ import { UserAtprotoIdentityService } from '../user-atproto-identity/user-atprot
 import { TakeOwnershipStatus } from '../user-atproto-identity/infrastructure/persistence/relational/entities/user-atproto-identity.entity';
 import { BlueskyService } from '../bluesky/bluesky.service';
 import { ElastiCacheService } from '../elasticache/elasticache.service';
-import { PdsApiError, SessionUnavailableError } from './pds.errors';
+import {
+  PdsApiError,
+  SessionUnavailableError,
+  isStoredPasswordRefused,
+} from './pds.errors';
 
 /**
  * Result of a successful session retrieval.
@@ -35,6 +39,20 @@ export interface SessionResult {
 
 /** Cache TTL for PDS sessions: 15 minutes */
 const SESSION_CACHE_TTL_SECONDS = 900;
+
+/**
+ * How long a signed-out mark lasts without a new refusal: 7 days. A lost or
+ * expired mark is found again by the next write that needs the session.
+ */
+const SIGNED_OUT_MARK_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Redis key marking that the PDS refused the password OpenMeet holds for
+ * this account (see PdsSessionService.createFreshCustodialSession).
+ */
+export function signedOutMarkKey(tenantId: string, did: string): string {
+  return `pds:signed-out:${tenantId}:${did}`;
+}
 
 /**
  * Unified service for obtaining authenticated AT Protocol sessions.
@@ -120,6 +138,39 @@ export class PdsSessionService {
     }
 
     return this.getSessionForIdentity(tenantId, identity);
+  }
+
+  /**
+   * Whether this account is marked signed out: its PDS refused the password
+   * OpenMeet holds. Only meaningful while OpenMeet holds the account.
+   */
+  async isSignedOut(tenantId: string, did: string): Promise<boolean> {
+    return !!(await this.elastiCacheService.get(
+      signedOutMarkKey(tenantId, did),
+    ));
+  }
+
+  /**
+   * Before saving an action that will write a record for this person: when
+   * OpenMeet holds their password, whether it has stopped working. Gets the
+   * session (from the cache, or by logging in, which marks a refusal), so the
+   * action can be refused before anything is saved. False when OpenMeet does
+   * not hold the account, and on passing errors such as the PDS being down
+   * (the action goes ahead, as before).
+   */
+  async isHeldAccountSignedOut(
+    tenantId: string,
+    userUlid: string,
+  ): Promise<boolean> {
+    const identity = await this.userAtprotoIdentityService.findByUserUlid(
+      tenantId,
+      userUlid,
+    );
+    if (!identity?.isCustodial || !identity.pdsCredentials) {
+      return false;
+    }
+    const session = await this.getSessionForIdentity(tenantId, identity);
+    return !session && (await this.isSignedOut(tenantId, identity.did));
   }
 
   /**
@@ -358,8 +409,32 @@ export class PdsSessionService {
         if (error instanceof PdsApiError && error.statusCode === 401) {
           await this.completeOrphanedTakeOwnership(tenantId, identity.did);
         }
+        // The PDS refused the password itself, and no take-over through
+        // OpenMeet explains it: the person changed it (or turned on email
+        // sign-in codes) outside OpenMeet. Mark them signed out, so writes
+        // that need a record are refused and /auth/me says so. The password
+        // is kept: a later login that works clears the mark.
+        if (
+          isStoredPasswordRefused(error) &&
+          identity.takeOwnershipStatus === null
+        ) {
+          await this.elastiCacheService.set(
+            signedOutMarkKey(tenantId, identity.did),
+            new Date().toISOString(),
+            SIGNED_OUT_MARK_TTL_SECONDS,
+          );
+          this.logger.warn(
+            `PDS refused the stored password for DID ${identity.did} (${(error as PdsApiError).atError}); marked signed out, password kept`,
+            { tenantId },
+          );
+        }
         throw error;
       }
+
+      // The stored password works: OpenMeet can act for this person again.
+      await this.elastiCacheService.del(
+        signedOutMarkKey(tenantId, identity.did),
+      );
 
       // The stored credentials just authenticated, which is proof that no
       // password reset had committed when this identity was read. Sweep

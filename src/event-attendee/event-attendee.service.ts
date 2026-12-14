@@ -231,6 +231,14 @@ export class EventAttendeeService {
       throw new BadRequestException('Cannot RSVP to a past event');
     }
 
+    // Refuse before saving if the RSVP needs a record OpenMeet cannot write
+    await this.atprotoPublisherService.assertRsvpCanPublish(
+      this.request.tenantId,
+      createEventAttendeeDto.user?.ulid,
+      createEventAttendeeDto.event,
+      createEventAttendeeDto.status,
+    );
+
     // Log creation attempt with key info for debugging
     this.logger.debug(
       `[create] Creating event attendee for event ${createEventAttendeeDto.event.slug || createEventAttendeeDto.event.id}, user ${createEventAttendeeDto.user.slug || createEventAttendeeDto.user.id}`,
@@ -1144,6 +1152,14 @@ export class EventAttendeeService {
     if (!attendee) {
       throw new NotFoundException('No attendance record found for this user');
     }
+
+    // Refuse before saving if the RSVP needs a record OpenMeet cannot write
+    await this.atprotoPublisherService.assertRsvpCanPublish(
+      this.request.tenantId,
+      attendee.user?.ulid,
+      attendee.event,
+      newStatus,
+    );
 
     // Update the status
     attendee.status = newStatus;

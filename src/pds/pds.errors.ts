@@ -69,3 +69,29 @@ export class SessionUnavailableError extends Error {
     this.name = 'SessionUnavailableError';
   }
 }
+
+/**
+ * The XRPC errors the PDS gives on createSession when it refuses the
+ * password itself: 'AuthenticationRequired' (wrong password; the same answer
+ * as an unknown account) and 'AuthFactorTokenRequired' (the password is
+ * right, but the account now needs an emailed sign-in code).
+ */
+const REFUSED_PASSWORD_ERRORS: ReadonlySet<string> = new Set([
+  'AuthenticationRequired',
+  'AuthFactorTokenRequired',
+]);
+
+/**
+ * Whether a createSession failure means the stored password no longer opens
+ * the account. Passing failures never count: no response, 5xx, 429, a bare
+ * 401 without an XRPC error name (not the PDS's own answer), and
+ * 'AccountTakedown' (signing in again would not help).
+ */
+export function isStoredPasswordRefused(error: unknown): boolean {
+  return (
+    error instanceof PdsApiError &&
+    error.statusCode === 401 &&
+    typeof error.atError === 'string' &&
+    REFUSED_PASSWORD_ERRORS.has(error.atError)
+  );
+}

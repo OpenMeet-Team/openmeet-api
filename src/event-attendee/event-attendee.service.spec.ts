@@ -19,6 +19,7 @@ import { NotFoundException } from '@nestjs/common';
 import { EventSourceType } from '../core/constants/source-type.constant';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AtprotoPublisherService } from '../atproto-publisher/atproto-publisher.service';
+import { AtprotoSignInRequiredException } from '../pds/atproto-sign-in-required.exception';
 
 describe('EventAttendeeService', () => {
   let service: EventAttendeeService;
@@ -152,6 +153,7 @@ describe('EventAttendeeService', () => {
             publishEvent: jest.fn().mockResolvedValue({ action: 'skipped' }),
             deleteEvent: jest.fn().mockResolvedValue({ action: 'skipped' }),
             publishRsvp: jest.fn().mockResolvedValue({ action: 'skipped' }),
+            assertRsvpCanPublish: jest.fn().mockResolvedValue(undefined),
           },
         },
       ],
@@ -1082,6 +1084,66 @@ describe('EventAttendeeService', () => {
   afterEach(async () => {
     await module.close();
     jest.clearAllMocks();
+  });
+
+  describe('signed out of a held account', () => {
+    let publisher: jest.Mocked<AtprotoPublisherService>;
+    const heldUser = { ...mockUser, ulid: '01HELDUSER0000000000000000' };
+
+    beforeEach(() => {
+      publisher = module.get(
+        AtprotoPublisherService,
+      ) as jest.Mocked<AtprotoPublisherService>;
+      publisher.assertRsvpCanPublish.mockRejectedValue(
+        new AtprotoSignInRequiredException(),
+      );
+    });
+
+    afterEach(() => {
+      publisher.assertRsvpCanPublish.mockResolvedValue(undefined);
+    });
+
+    it('should refuse an RSVP before saving anything', async () => {
+      const event = { ...mockEvent } as EventEntity;
+
+      await expect(
+        service.create({
+          event,
+          user: heldUser as UserEntity,
+          status: EventAttendeeStatus.Confirmed,
+        }),
+      ).rejects.toBeInstanceOf(AtprotoSignInRequiredException);
+
+      expect(publisher.assertRsvpCanPublish).toHaveBeenCalledWith(
+        'test-tenant',
+        heldUser.ulid,
+        event,
+        EventAttendeeStatus.Confirmed,
+      );
+      expect(mockRepository.save).not.toHaveBeenCalled();
+    });
+
+    it('should refuse attending again after a cancel, before saving', async () => {
+      const event = { ...mockEvent } as EventEntity;
+      mockQueryBuilder.getOne.mockResolvedValueOnce({
+        ...mockConfirmedAttendee,
+        status: EventAttendeeStatus.Cancelled,
+        user: heldUser,
+        event,
+      });
+
+      await expect(
+        service.reactivateEventAttendanceBySlug('test-event', 'test-user'),
+      ).rejects.toBeInstanceOf(AtprotoSignInRequiredException);
+
+      expect(publisher.assertRsvpCanPublish).toHaveBeenCalledWith(
+        'test-tenant',
+        heldUser.ulid,
+        event,
+        EventAttendeeStatus.Confirmed,
+      );
+      expect(mockRepository.save).not.toHaveBeenCalled();
+    });
   });
 
   afterAll(() => {

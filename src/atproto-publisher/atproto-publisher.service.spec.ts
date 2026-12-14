@@ -17,6 +17,7 @@ import { EventSourceType } from '../core/constants/source-type.constant';
 import { Logger } from '@nestjs/common';
 import { Agent } from '@atproto/api';
 import { SessionUnavailableError } from '../pds/pds.errors';
+import { AtprotoSignInRequiredException } from '../pds/atproto-sign-in-required.exception';
 import { PublishResult } from './interfaces/publish-result.interface';
 
 // Mock Agent
@@ -108,6 +109,8 @@ describe('AtprotoPublisherService', () => {
     // Create mocks
     pdsSessionService = {
       getSessionForUser: jest.fn(),
+      isSignedOut: jest.fn().mockResolvedValue(false),
+      isHeldAccountSignedOut: jest.fn().mockResolvedValue(false),
     } as unknown as jest.Mocked<PdsSessionService>;
 
     blueskyService = {
@@ -1020,6 +1023,75 @@ describe('AtprotoPublisherService', () => {
     });
   });
 
+  describe('assertRsvpCanPublish', () => {
+    const publishedEvent = () =>
+      createMockEvent({ atprotoUri: 'at://did:plc:org/c.l.c.event/1' });
+
+    it('should refuse an RSVP that needs a record when the held account is signed out', async () => {
+      pdsSessionService.isHeldAccountSignedOut.mockResolvedValue(true);
+
+      await expect(
+        service.assertRsvpCanPublish(
+          tenantId,
+          'attendee-ulid-456',
+          publishedEvent(),
+          EventAttendeeStatus.Confirmed,
+        ),
+      ).rejects.toBeInstanceOf(AtprotoSignInRequiredException);
+      expect(pdsSessionService.isHeldAccountSignedOut).toHaveBeenCalledWith(
+        tenantId,
+        'attendee-ulid-456',
+      );
+    });
+
+    it.each([
+      [
+        'a private event',
+        createMockEvent({
+          atprotoUri: 'at://x',
+          visibility: EventVisibility.Private,
+        }),
+      ],
+      ['an event with no record', createMockEvent()],
+      [
+        'an event imported from Bluesky',
+        createMockEvent({
+          atprotoUri: 'at://x',
+          sourceType: EventSourceType.BLUESKY,
+        }),
+      ],
+    ])(
+      'should not check an RSVP to %s, which writes no record',
+      async (_label, event) => {
+        pdsSessionService.isHeldAccountSignedOut.mockResolvedValue(true);
+
+        await service.assertRsvpCanPublish(
+          tenantId,
+          'attendee-ulid-456',
+          event,
+          EventAttendeeStatus.Confirmed,
+        );
+
+        expect(pdsSessionService.isHeldAccountSignedOut).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should let the RSVP go ahead when the check itself fails', async () => {
+      pdsSessionService.isHeldAccountSignedOut.mockRejectedValue(
+        new Error('redis down'),
+      );
+
+      await expect(
+        service.assertRsvpCanPublish(
+          tenantId,
+          'attendee-ulid-456',
+          publishedEvent(),
+          EventAttendeeStatus.Confirmed,
+        ),
+      ).resolves.toBeUndefined();
+    });
+  });
+
   describe('ensurePublishingCapability', () => {
     const testUser = {
       ulid: 'user-ulid-123',
@@ -1065,6 +1137,24 @@ describe('AtprotoPublisherService', () => {
 
       expect(result).toBeNull();
       expect(pdsSessionService.getSessionForUser).not.toHaveBeenCalled();
+    });
+
+    it('should refuse event creation when OpenMeet holds the account and its password was refused', async () => {
+      atprotoIdentityService.ensureIdentityForUser.mockResolvedValue({
+        id: 1,
+        did: 'did:plc:held',
+        isCustodial: true,
+      } as UserAtprotoIdentityEntity);
+      pdsSessionService.getSessionForUser.mockResolvedValue(null);
+      pdsSessionService.isSignedOut.mockResolvedValue(true);
+
+      await expect(
+        service.ensurePublishingCapability(tenantId, testUser),
+      ).rejects.toBeInstanceOf(AtprotoSignInRequiredException);
+      expect(pdsSessionService.isSignedOut).toHaveBeenCalledWith(
+        tenantId,
+        'did:plc:held',
+      );
     });
 
     it('should return null when session cannot be obtained', async () => {

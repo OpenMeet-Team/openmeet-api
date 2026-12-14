@@ -10,8 +10,10 @@ import {
   EventVisibility,
   EventAttendeeStatus,
 } from '../core/constants/constant';
+import { EventSourceType } from '../core/constants/source-type.constant';
 import { PublishResult } from './interfaces/publish-result.interface';
 import { SessionUnavailableError } from '../pds/pds.errors';
+import { AtprotoSignInRequiredException } from '../pds/atproto-sign-in-required.exception';
 
 // AT Protocol RSVP status mapping
 type RsvpStatusShort = 'going' | 'interested' | 'notgoing';
@@ -113,6 +115,14 @@ export class AtprotoPublisherService {
       );
 
       if (!session) {
+        // OpenMeet holds this account and its PDS refused the password:
+        // refuse, rather than create the event without its record.
+        if (
+          identity.isCustodial &&
+          (await this.pdsSessionService.isSignedOut(tenantId, identity.did))
+        ) {
+          throw new AtprotoSignInRequiredException();
+        }
         this.logger.warn(
           `Pre-flight check failed: Could not get AT Protocol session for user ${user.ulid} (DID: ${identity.did})`,
         );
@@ -125,6 +135,9 @@ export class AtprotoPublisherService {
 
       return { did: identity.did, required: true };
     } catch (error) {
+      if (error instanceof AtprotoSignInRequiredException) {
+        throw error;
+      }
       // Don't let pre-flight check failures block event creation
       this.logger.warn(
         `Pre-flight check error for user ${user.ulid}: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -167,6 +180,51 @@ export class AtprotoPublisherService {
       `[shouldPublishEvent] ${event.slug}: ELIGIBLE for publishing`,
     );
     return true;
+  }
+
+  /**
+   * Before saving an RSVP: refuse it if it would write a record for a person
+   * whose PDS refused the password OpenMeet holds, so nothing is saved.
+   * Lets the RSVP go ahead in every other case, including when the check
+   * itself fails.
+   *
+   * @throws AtprotoSignInRequiredException
+   */
+  async assertRsvpCanPublish(
+    tenantId: string,
+    userUlid: string | null | undefined,
+    event: EventEntity | null | undefined,
+    status: EventAttendeeStatus | null | undefined,
+  ): Promise<void> {
+    if (
+      !userUlid ||
+      !status ||
+      !event ||
+      event.sourceType === EventSourceType.BLUESKY ||
+      !this.shouldPublishRsvp({ status } as EventAttendeesEntity, event)
+    ) {
+      return;
+    }
+
+    let signedOut = false;
+    try {
+      signedOut = await this.pdsSessionService.isHeldAccountSignedOut(
+        tenantId,
+        userUlid,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Could not check the AT Protocol session for user ${userUlid} before an RSVP; letting it go ahead`,
+        { tenantId, error: error instanceof Error ? error.message : error },
+      );
+    }
+    if (signedOut) {
+      this.logger.warn(
+        `Refused an RSVP for user ${userUlid}: signed out of their AT Protocol account`,
+        { tenantId },
+      );
+      throw new AtprotoSignInRequiredException();
+    }
   }
 
   /**
