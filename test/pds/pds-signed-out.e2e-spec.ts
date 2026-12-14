@@ -166,7 +166,7 @@ describeIfPds('Signed out after an outside PDS password reset (e2e)', () => {
     });
   });
 
-  it('should stop refusing once the person takes the account over through OpenMeet', async () => {
+  it('should stop refusing once the person takes the account over, and still ask them to sign in', async () => {
     await serverApp
       .post('/api/atproto/identity/reset-pds-password')
       .set('Authorization', `Bearer ${held.token}`)
@@ -175,7 +175,12 @@ describeIfPds('Signed out after an outside PDS password reset (e2e)', () => {
         password: 'TakenOverPassword123!',
       })
       .expect(200);
-    expect((await me(held.token)).atprotoIdentity.isCustodial).toBe(false);
+    // The account is theirs now: OpenMeet writes records for it only after
+    // they sign in with it, so the app keeps asking (no sign-in here).
+    expect((await me(held.token)).atprotoIdentity).toMatchObject({
+      isCustodial: false,
+      hasActiveSession: false,
+    });
 
     await attend(held.token).expect(201);
   });
