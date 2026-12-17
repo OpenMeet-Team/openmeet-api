@@ -557,6 +557,76 @@ describe('ICalendarService', () => {
     });
   });
 
+  describe('an event that belongs to a series', () => {
+    // A stored series with a repeat rule and an excluded date. Exports must
+    // show only the event itself.
+    const seriesEvent = {
+      id: 3,
+      ulid: 'event-ulid-series',
+      name: 'Weekly Coffee',
+      description: 'Coffee and code',
+      location: 'Cafe',
+      slug: 'weekly-coffee-occurrence',
+      startDate: new Date('2099-01-05T18:00:00Z'),
+      endDate: new Date('2099-01-05T19:00:00Z'),
+      timeZone: 'America/New_York',
+      isAllDay: false,
+      status: 'published' as any,
+      seriesSlug: 'weekly-coffee',
+      series: {
+        slug: 'weekly-coffee',
+        recurrenceRule: {
+          frequency: 'WEEKLY',
+          interval: 2,
+          count: 10,
+          byweekday: ['MO'],
+        },
+        recurrenceExceptions: ['2099-01-19T18:00:00Z'],
+      },
+    } as unknown as EventEntity;
+
+    const plainEvent = {
+      id: 4,
+      ulid: 'event-ulid-plain',
+      name: 'One-off Talk',
+      description: 'A single talk',
+      location: 'Library',
+      slug: 'one-off-talk',
+      startDate: new Date('2099-02-01T18:00:00Z'),
+      endDate: new Date('2099-02-01T19:00:00Z'),
+      timeZone: 'UTC',
+      isAllDay: false,
+      status: 'published' as any,
+    } as unknown as EventEntity;
+
+    // Only the VEVENTs: a VTIMEZONE has its own RRULE for daylight saving.
+    function expectSingleOccurrence(ics: string, eventCount: number) {
+      const vevents = ics.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/g) ?? [];
+
+      expect(vevents).toHaveLength(eventCount);
+      for (const vevent of vevents) {
+        expect(vevent).not.toMatch(/RRULE/);
+        expect(vevent).not.toMatch(/EXDATE/);
+      }
+      expect(ics).toContain('DTSTART;TZID=America/New_York:20990105T130000');
+    }
+
+    it('should export it from generateICalendar as a single occurrence', () => {
+      expectSingleOccurrence(service.generateICalendar(seriesEvent), 1);
+    });
+
+    it('should export it from generateICalendarForEvents as a single occurrence', () => {
+      const ics = service.generateICalendarForEvents([seriesEvent, plainEvent]);
+
+      expectSingleOccurrence(ics, 2);
+      expect(ics).toContain('SUMMARY:One-off Talk');
+    });
+
+    it('should export it from createICalendar as a single occurrence', () => {
+      expectSingleOccurrence(service.createICalendar(seriesEvent), 1);
+    });
+  });
+
   describe('existing methods', () => {
     it('should have generateICalendar method', () => {
       expect(service.generateICalendar).toBeDefined();
