@@ -2,7 +2,6 @@ import { Injectable, Inject, forwardRef, Logger, Scope } from '@nestjs/common';
 import { EventEntity } from '../../infrastructure/persistence/relational/entities/event.entity';
 import icalGenerator from 'ical-generator';
 import { ConfigService } from '@nestjs/config';
-import { RecurrenceRule } from '../../../event-series/interfaces/recurrence.interface';
 import { RecurrencePatternService } from '../../../event-series/services/recurrence-pattern.service';
 import { EventStatus } from '../../../core/constants/constant';
 import { REQUEST } from '@nestjs/core';
@@ -276,45 +275,7 @@ export class ICalendarService {
     const calEvent = this.createCalendarEvent(event);
     calendar.events([calEvent]);
 
-    // Add recurrence rules if available
-    if (
-      event.series &&
-      event.series.recurrenceRule &&
-      typeof event.series.recurrenceRule === 'object'
-    ) {
-      try {
-        // Get the recurrence rule and add it to the event
-        const recurrenceRule = event.series
-          .recurrenceRule as unknown as RecurrenceRule;
-
-        // Add the RRULE property to the event
-        const rruleString = this.createRRule(recurrenceRule);
-        calEvent.repeating(rruleString);
-
-        // Add exception dates if available
-        if (
-          event.series.recurrenceExceptions &&
-          event.series.recurrenceExceptions.length > 0
-        ) {
-          // Add each exception date
-          const exdates = event.series.recurrenceExceptions.map(
-            (date) => new Date(date),
-          );
-
-          // For each exception date, add as exdate (exclude date) property directly
-          // Use a string version of the date in iCalendar format
-          exdates.forEach((date) => {
-            // Format the date as YYYYMMDDTHHMMSSZ
-            const dateStr =
-              date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-            // Add as a raw property since the direct property method isn't available
-            (calEvent as any).addProperty('EXDATE', dateStr);
-          });
-        }
-      } catch (error) {
-        console.error('Error adding recurrence rule to iCalendar', error);
-      }
-    }
+    // An event in a series is exported as a single occurrence: no RRULE or EXDATE.
 
     // Return the iCalendar as a string
     return calendar.toString();
@@ -334,51 +295,6 @@ export class ICalendarService {
       default:
         return 'CONFIRMED';
     }
-  }
-
-  /**
-   * Create RRule string from a RecurrenceRule object
-   */
-  private createRRule(rule: RecurrenceRule): string {
-    const parts: string[] = [];
-
-    // Add frequency
-    parts.push(`FREQ=${rule.frequency}`);
-
-    // Add interval if specified
-    if (rule.interval && rule.interval > 1) {
-      parts.push(`INTERVAL=${rule.interval}`);
-    }
-
-    // Add count if specified
-    if (rule.count) {
-      parts.push(`COUNT=${rule.count}`);
-    }
-
-    // Add until date if specified
-    if (rule.until) {
-      const untilDate = new Date(rule.until);
-      parts.push(
-        `UNTIL=${untilDate.toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
-      );
-    }
-
-    // Add byweekday if specified
-    if (rule.byweekday && rule.byweekday.length > 0) {
-      parts.push(`BYDAY=${rule.byweekday.join(',')}`);
-    }
-
-    // Add bymonthday if specified
-    if (rule.bymonthday && rule.bymonthday.length > 0) {
-      parts.push(`BYMONTHDAY=${rule.bymonthday.join(',')}`);
-    }
-
-    // Add bymonth if specified
-    if (rule.bymonth && rule.bymonth.length > 0) {
-      parts.push(`BYMONTH=${rule.bymonth.join(',')}`);
-    }
-
-    return `RRULE:${parts.join(';')}`;
   }
 
   /**
@@ -409,45 +325,7 @@ export class ICalendarService {
     const calEvent = this.createCalendarEvent(event);
     calendar.events([calEvent]);
 
-    // Add recurrence rules if available
-    if (
-      event.series &&
-      event.series.recurrenceRule &&
-      typeof event.series.recurrenceRule === 'object'
-    ) {
-      try {
-        // Get the recurrence rule and add it to the event
-        const recurrenceRule = event.series
-          .recurrenceRule as unknown as RecurrenceRule;
-
-        // Add the RRULE property to the event
-        const rruleString = this.createRRule(recurrenceRule);
-        calEvent.repeating(rruleString);
-
-        // Add exception dates if available
-        if (
-          event.series.recurrenceExceptions &&
-          event.series.recurrenceExceptions.length > 0
-        ) {
-          // Add each exception date
-          const exdates = event.series.recurrenceExceptions.map(
-            (date) => new Date(date),
-          );
-
-          // For each exception date, add as exdate (exclude date) property directly
-          // Use a string version of the date in iCalendar format
-          exdates.forEach((date) => {
-            // Format the date as YYYYMMDDTHHMMSSZ
-            const dateStr =
-              date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-            // Add as a raw property since the direct property method isn't available
-            (calEvent as any).addProperty('EXDATE', dateStr);
-          });
-        }
-      } catch (error) {
-        this.logger.error('Error adding recurrence rule to iCalendar', error);
-      }
-    }
+    // An event in a series is exported as a single occurrence: no RRULE or EXDATE.
 
     // Add attendees if available
     if (event.attendees && event.attendees.length > 0) {
@@ -504,40 +382,7 @@ export class ICalendarService {
     const calendarEvents = events.map((event) => {
       const calEvent = this.createCalendarEvent(event);
 
-      // Add recurrence rules if this is a series event
-      if (
-        event.series &&
-        event.series.recurrenceRule &&
-        typeof event.series.recurrenceRule === 'object'
-      ) {
-        try {
-          const recurrenceRule = event.series
-            .recurrenceRule as unknown as RecurrenceRule;
-          const rruleString = this.createRRule(recurrenceRule);
-          calEvent.repeating(rruleString);
-
-          // Add exception dates if available
-          if (
-            event.series.recurrenceExceptions &&
-            event.series.recurrenceExceptions.length > 0
-          ) {
-            const exdates = event.series.recurrenceExceptions.map(
-              (date) => new Date(date),
-            );
-
-            exdates.forEach((date) => {
-              const dateStr =
-                date.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
-              (calEvent as any).addProperty('EXDATE', dateStr);
-            });
-          }
-        } catch (error) {
-          this.logger.error(
-            `Error adding recurrence rule for event ${event.slug}`,
-            error,
-          );
-        }
-      }
+      // An event in a series is exported as a single occurrence: no RRULE or EXDATE.
 
       // Add attendees if available
       if (event.attendees && event.attendees.length > 0) {
