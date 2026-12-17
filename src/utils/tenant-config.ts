@@ -57,6 +57,24 @@ export function fetchAcceptedTenants(env: Env = process.env): TenantConfig[] {
   return fetchTenants().filter((tenant) => isTenantAccepted(tenant.id, env));
 }
 
+/**
+ * Checked once at startup: says which tenants the API serves, and refuses to
+ * start when SINGLE_TENANT_ID names a tenant that is not configured, so a
+ * typo stops the API instead of refusing every tenant request.
+ */
+export function checkServedTenants(env: Env = process.env): string {
+  const singleTenantId = getSingleTenantId(env);
+  if (singleTenantId === undefined) {
+    return 'serving all configured tenants';
+  }
+  if (!isConfiguredTenantId(singleTenantId)) {
+    throw new Error(
+      `SINGLE_TENANT_ID ${JSON.stringify(singleTenantId)} is not a configured tenant`,
+    );
+  }
+  return `serving one tenant: ${singleTenantId}`;
+}
+
 export function fetchTenants(): TenantConfig[] {
   try {
     // 0. Get base64 encoded json file from env variable

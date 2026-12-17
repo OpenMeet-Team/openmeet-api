@@ -1,6 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import {
   assertTenantAccepted,
+  checkServedTenants,
   fetchAcceptedTenants,
   getSingleTenantId,
   getTenantByFrontendDomain,
@@ -133,6 +134,29 @@ describe('single-tenant mode (SINGLE_TENANT_ID)', () => {
     it('should be empty when the setting names a tenant that is not configured', () => {
       process.env.SINGLE_TENANT_ID = 'no-such-tenant';
       expect(fetchAcceptedTenants()).toEqual([]);
+    });
+  });
+
+  describe('checkServedTenants (at startup)', () => {
+    it('should say every configured tenant is served when the setting is unset', () => {
+      expect(checkServedTenants({})).toBe('serving all configured tenants');
+      expect(checkServedTenants({ SINGLE_TENANT_ID: ' ' })).toBe(
+        'serving all configured tenants',
+      );
+    });
+
+    it('should name the one tenant served when the setting is a configured tenant', () => {
+      expect(checkServedTenants({ SINGLE_TENANT_ID: 'tenantB' })).toBe(
+        'serving one tenant: tenantB',
+      );
+    });
+
+    it('should refuse to start when the setting is not a configured tenant', () => {
+      for (const singleTenantId of ['tenantC', 'tenantb', 'tenant B']) {
+        expect(() =>
+          checkServedTenants({ SINGLE_TENANT_ID: singleTenantId }),
+        ).toThrow(/^SINGLE_TENANT_ID .* is not a configured tenant/);
+      }
     });
   });
 
