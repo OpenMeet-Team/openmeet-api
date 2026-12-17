@@ -40,6 +40,23 @@ export function fetchTenants(): TenantConfig[] {
   }
 }
 
+// The characters a tenant id may hold: letters, digits, underscores and
+// hyphens.
+const TENANT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export function isWellFormedTenantId(tenantId: unknown): tenantId is string {
+  return typeof tenantId === 'string' && TENANT_ID_PATTERN.test(tenantId);
+}
+
+// True only for a well-formed id that is in the tenant configuration.
+// The empty id (the public schema) is not a tenant a caller may name.
+export function isConfiguredTenantId(tenantId: unknown): boolean {
+  return (
+    isWellFormedTenantId(tenantId) &&
+    fetchTenants().some((t) => t.id === tenantId)
+  );
+}
+
 export function getTenantConfig(tenantId: string): TenantConfig {
   const tenant = fetchTenants().find((t) => t.id === tenantId);
   if (!tenant) {
