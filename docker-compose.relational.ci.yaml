@@ -76,6 +76,8 @@ services:
       - env-example-relational-ci
     environment:
       - TEST_PATH_PATTERN=${TEST_PATH_PATTERN:-}
+      # Empty unless the run sets it: test/tenant/single-tenant.e2e-spec.ts
+      - SINGLE_TENANT_ID=${SINGLE_TENANT_ID:-}
     volumes:
       - ./matrix-config:/matrix-config
     depends_on:
