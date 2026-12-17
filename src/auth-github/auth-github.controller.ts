@@ -19,6 +19,7 @@ import { Request, Response } from 'express';
 import { getOidcCookieOptions } from '../utils/cookie-config';
 import { Public } from '../core/decorators/public.decorator';
 import { TenantPublic } from '../tenant/tenant-public.decorator';
+import { isTenantAccepted } from '../utils/tenant-config';
 import { OAuthPlatform, parseOAuthState } from '../auth/types/oauth.types';
 
 @ApiTags('Auth')
@@ -86,7 +87,9 @@ export class AuthGithubController {
     const tenantId = stateData?.tenantId;
     const platform: OAuthPlatform | undefined = stateData?.platform;
 
-    if (!tenantId) {
+    // A state naming a tenant this API does not serve (SINGLE_TENANT_ID) is
+    // treated like one that names none.
+    if (!tenantId || !isTenantAccepted(tenantId)) {
       // Redirect to error page if tenant not found in state
       res.redirect('/auth/error?message=Missing+tenant+information');
       return;
