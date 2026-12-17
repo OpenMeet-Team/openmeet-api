@@ -846,5 +846,129 @@ describe('OidcController', () => {
         );
       });
     });
+
+    describe('values with special characters', () => {
+      // Plain special characters: < > " ' &
+      const special = `a<b>"c'&d`;
+      const escaped = 'a&lt;b&gt;&quot;c&#39;&amp;d';
+
+      const renderForm = async (overrides: {
+        clientId?: string;
+        redirectUri?: string;
+        responseType?: string;
+        scope?: string;
+        state?: string;
+        nonce?: string;
+        loginHint?: string;
+      }) => {
+        const mockRequest = { cookies: {}, headers: {}, query: {} } as any;
+        const mockResponse = { setHeader: jest.fn(), send: jest.fn() } as any;
+
+        await controller.showLoginForm(
+          mockRequest,
+          mockResponse,
+          overrides.clientId ?? loginParams.clientId,
+          overrides.redirectUri ?? loginParams.redirectUri,
+          overrides.responseType ?? loginParams.responseType,
+          overrides.scope ?? loginParams.scope,
+          overrides.state ?? loginParams.state,
+          overrides.nonce ?? loginParams.nonce,
+          overrides.loginHint,
+        );
+
+        return mockResponse.send.mock.calls[0][0] as string;
+      };
+
+      it.each([
+        ['client_id', 'clientId'],
+        ['redirect_uri', 'redirectUri'],
+        ['response_type', 'responseType'],
+        ['scope', 'scope'],
+        ['state', 'state'],
+        ['nonce', 'nonce'],
+      ])('should escape %s in the hidden field', async (name, key) => {
+        const html = await renderForm({ [key]: special });
+
+        expect(html).toContain(`name="${name}" value="${escaped}"`);
+        expect(html).not.toContain(special);
+      });
+
+      it('should escape login_hint in the email field', async () => {
+        const html = await renderForm({ loginHint: special });
+
+        expect(html).toContain(`name="email" value="${escaped}"`);
+        expect(html).not.toContain(special);
+      });
+
+      it('should escape ampersands and quotes so the browser submits the original value back', async () => {
+        const html = await renderForm({
+          redirectUri: 'https://matrix.example/cb?a=1&b="2"',
+          state: 'x&y="z"',
+        });
+
+        expect(html).toContain(
+          'name="redirect_uri" value="https://matrix.example/cb?a=1&amp;b=&quot;2&quot;"',
+        );
+        expect(html).toContain('name="state" value="x&amp;y=&quot;z&quot;"');
+        expect(html).not.toContain('value="https://matrix.example/cb?a=1&b=');
+      });
+
+      it('should escape a login_hint that arrives as an array', async () => {
+        // A repeated query parameter (login_hint=a<b&login_hint=c) is parsed
+        // into an array rather than a string.
+        const html = await renderForm({
+          loginHint: ['a<b', 'c"d'] as unknown as string,
+        });
+
+        expect(html).toContain('name="email" value="a&lt;b,c&quot;d"');
+        expect(html).not.toContain('a<b');
+      });
+
+      it('should leave ordinary values unchanged', async () => {
+        const html = await renderForm({ loginHint: 'user@example.com' });
+
+        expect(html).toContain('name="email" value="user@example.com"');
+        expect(html).toContain('name="scope" value="openid profile email"');
+      });
+    });
+  });
+
+  describe('handleEmailLogin', () => {
+    const special = `a<b>"c'&d@example.com`;
+    const escaped = 'a&lt;b&gt;&quot;c&#39;&amp;d@example.com';
+
+    const renderNotFound = async (email: string) => {
+      mockOidcService.findUserByEmailAcrossTenants.mockResolvedValue(null);
+      const mockResponse = {
+        setHeader: jest.fn(),
+        send: jest.fn(),
+        redirect: jest.fn(),
+      } as any;
+
+      await controller.handleEmailLogin(
+        mockResponse,
+        email,
+        'matrix_synapse',
+        'https://matrix.openmeet.net/_synapse/client/oidc/callback',
+        'code',
+        'openid profile email',
+      );
+
+      return mockResponse.send.mock.calls[0][0] as string;
+    };
+
+    it('should escape the submitted email on the not-found page', async () => {
+      const html = await renderNotFound(special);
+
+      expect(html).toContain('Email not found');
+      expect(html).toContain(`<strong>${escaped}</strong>`);
+      expect(html).not.toContain(special);
+    });
+
+    it('should leave an ordinary email unchanged on the not-found page', async () => {
+      const html = await renderNotFound('nobody@example.com');
+
+      expect(html).toContain('<strong>nobody@example.com</strong>');
+    });
   });
 });
