@@ -856,4 +856,187 @@ describe('MetaController', () => {
       );
     });
   });
+  describe('renderMetaHTML - values with special characters', () => {
+    // A plain run of special characters, used for every value below.
+    const SPECIAL = `a<b>"c'&d`;
+    // The same text as it must appear inside HTML text or an attribute.
+    const HTML_ENCODED = 'a&lt;b&gt;&quot;c&#039;&amp;d';
+    // Descriptions have tag-like text removed first (existing behaviour), so
+    // "<b>" is dropped before the rest is encoded.
+    const DESCRIPTION_ENCODED = 'a&quot;c&#039;&amp;d';
+    // The same text as one URL path segment, as it must appear in an attribute.
+    const SEGMENT_ENCODED_IN_ATTR = 'a%3Cb%3E%22c&#039;%26d';
+
+    const DOMAIN = 'https://platform.openmeet.net';
+
+    const seriesData = () => ({
+      name: SPECIAL,
+      slug: SPECIAL,
+      description: SPECIAL,
+      recurrenceDescription: SPECIAL,
+      image: { path: `tenant/${SPECIAL}.png` },
+      user: { firstName: SPECIAL, lastName: SPECIAL },
+      group: { slug: SPECIAL, name: SPECIAL },
+      createdAt: new Date('2025-01-01T00:00:00Z'),
+    });
+
+    it('should encode the name as HTML in titles, headings and attributes', () => {
+      const html = controller['renderMetaHTML']('event-series', seriesData());
+
+      expect(html).toContain(`<title>${HTML_ENCODED} - OpenMeet</title>`);
+      expect(html).toContain(
+        `<meta property="og:title" content="${HTML_ENCODED}" />`,
+      );
+      expect(html).toContain(
+        `<meta name="twitter:title" content="${HTML_ENCODED}" />`,
+      );
+      expect(html).toContain(`<h1>${HTML_ENCODED}</h1>`);
+    });
+
+    it('should encode the description and author as HTML', () => {
+      const html = controller['renderMetaHTML']('event-series', seriesData());
+
+      expect(html).toContain(
+        `<meta name="description" content="${HTML_ENCODED} - ${DESCRIPTION_ENCODED}" />`,
+      );
+      expect(html).toContain(`<p>${HTML_ENCODED} - ${DESCRIPTION_ENCODED}</p>`);
+      expect(html).toContain(
+        `<meta property="article:author" content="${HTML_ENCODED} ${HTML_ENCODED}" />`,
+      );
+    });
+
+    it('should encode the slug as a path segment, then as HTML, in page URLs', () => {
+      const html = controller['renderMetaHTML']('event-series', seriesData());
+      const url = `${DOMAIN}/event-series/${SEGMENT_ENCODED_IN_ATTR}`;
+
+      expect(html).toContain(`<meta property="og:url" content="${url}" />`);
+      expect(html).toContain(`<link rel="canonical" href="${url}" />`);
+      expect(html).toContain(`content="0;url=${url}"`);
+    });
+
+    it('should encode the slug as a path segment for events', () => {
+      const html = controller['renderMetaHTML']('event', {
+        ...seriesData(),
+        location: SPECIAL,
+        startDate: new Date('2025-06-01T18:00:00Z'),
+      });
+
+      expect(html).toContain(
+        `<meta property="og:url" content="${DOMAIN}/events/${SEGMENT_ENCODED_IN_ATTR}" />`,
+      );
+      expect(html).toContain(
+        `<meta property="event:location" content="${HTML_ENCODED}" />`,
+      );
+      expect(html).toContain(`<p><strong>Where:</strong> ${HTML_ENCODED}</p>`);
+    });
+
+    it('should encode the slug as a path segment for groups', () => {
+      const html = controller['renderMetaHTML']('group', seriesData());
+
+      expect(html).toContain(
+        `<meta property="og:url" content="${DOMAIN}/groups/${SEGMENT_ENCODED_IN_ATTR}" />`,
+      );
+    });
+
+    it('should encode the image path by segment, then as HTML, in image tags', () => {
+      const html = controller['renderMetaHTML']('event-series', seriesData());
+      const image = `https://ds1xtylbemsat.cloudfront.net/tenant/${SEGMENT_ENCODED_IN_ATTR}.png`;
+
+      expect(html).toContain(`<meta property="og:image" content="${image}" />`);
+      expect(html).toContain(
+        `<meta name="twitter:image" content="${image}" />`,
+      );
+    });
+
+    it('should encode the organizing group slug and name in the link', () => {
+      const html = controller['renderMetaHTML']('event-series', seriesData());
+
+      expect(html).toContain(
+        `<li><a href="${DOMAIN}/groups/${SEGMENT_ENCODED_IN_ATTR}">View Organizing Group: ${HTML_ENCODED}</a></li>`,
+      );
+    });
+
+    it('should write the redirect URL as a JSON string with < escaped', () => {
+      // Put the special characters in the configured domain too, so the whole
+      // URL reaching the script carries them, not only the encoded slug.
+      const original = mockConfigService.get.getMockImplementation();
+      mockConfigService.get.mockImplementation((key: string, options?: any) =>
+        key === 'app.frontendDomain'
+          ? `https://x.test/${SPECIAL}`
+          : original?.(key, options),
+      );
+      try {
+        const html = controller['renderMetaHTML']('event-series', seriesData());
+
+        const script = /<script>([\s\S]*?)<\/script>/.exec(html);
+        expect(script).not.toBeNull();
+        const body = script![1];
+
+        // No raw "<" appears in the script body.
+        expect(body).not.toContain('<');
+
+        // The argument is one JSON string literal holding the exact URL.
+        const call = /location\.replace\((".*")\);/.exec(body);
+        expect(call).not.toBeNull();
+        expect(JSON.parse(call![1])).toBe(
+          `https://x.test/${SPECIAL}/event-series/a%3Cb%3E%22c'%26d`,
+        );
+      } finally {
+        mockConfigService.get.mockImplementation(original!);
+      }
+    });
+
+    it('should write line and paragraph separators in the redirect URL as escapes', () => {
+      const original = mockConfigService.get.getMockImplementation();
+      mockConfigService.get.mockImplementation((key: string, options?: any) =>
+        key === 'app.frontendDomain'
+          ? 'https://x.test/a\u2028b\u2029c'
+          : original?.(key, options),
+      );
+      try {
+        const html = controller['renderMetaHTML']('event-series', seriesData());
+
+        const body = /<script>([\s\S]*?)<\/script>/.exec(html)![1];
+        expect(body).not.toContain('\u2028');
+        expect(body).not.toContain('\u2029');
+
+        const call = /location\.replace\((".*")\);/.exec(body);
+        expect(call).not.toBeNull();
+        expect(JSON.parse(call![1])).toBe(
+          "https://x.test/a\u2028b\u2029c/event-series/a%3Cb%3E%22c'%26d",
+        );
+      } finally {
+        mockConfigService.get.mockImplementation(original!);
+      }
+    });
+
+    it('should not repeat any raw special-character run in the page', () => {
+      const html = controller['renderMetaHTML']('event', {
+        ...seriesData(),
+        location: SPECIAL,
+        startDate: new Date('2025-06-01T18:00:00Z'),
+      });
+
+      expect(html).not.toContain('a<b>');
+      expect(html).not.toContain(`"c'`);
+      expect(html).not.toContain(`c'&d`);
+    });
+
+    it('should serve a stored series slug with special characters encoded', async () => {
+      const mockResponse = {
+        status: jest.fn().mockReturnThis(),
+        send: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+      };
+      mockEventSeriesService.findBySlug.mockResolvedValue(seriesData());
+
+      await controller.getEventSeriesMeta(SPECIAL, mockResponse as any);
+
+      const sentHtml = mockResponse.send.mock.calls[0][0];
+      expect(sentHtml).toContain(
+        `<meta property="og:url" content="${DOMAIN}/event-series/${SEGMENT_ENCODED_IN_ATTR}" />`,
+      );
+      expect(sentHtml).not.toContain('a<b>');
+    });
+  });
 });
