@@ -271,42 +271,6 @@ export class OidcController {
               sessionError.message,
             );
           }
-        } else if (sessionCookie && !tenantCookie) {
-          this.logger.debug(
-            '🔄 OIDC Auth Debug - Method 2: Found old format session cookie without tenant - attempting backward compatibility',
-          );
-
-          // Backward compatibility: try to find user across all tenants
-          // This handles sessions created before we added the separate tenant cookie
-          try {
-            const userResult =
-              await this.oidcService.findUserBySessionIdAcrossTenants(
-                Number(sessionCookie),
-              );
-
-            if (userResult) {
-              this.logger.debug(
-                '✅ OIDC Auth Debug - Method 2 BACKWARD COMPATIBILITY SUCCESS: Found session across tenants, user ID:',
-                userResult.user.id,
-              );
-              user = { id: userResult.user.id };
-              tenantId = userResult.tenantId;
-
-              this.logger.debug(
-                '✅ OIDC Auth Debug - Method 2: Tenant ID from cross-tenant lookup:',
-                tenantId,
-              );
-            } else {
-              this.logger.debug(
-                '❌ OIDC Auth Debug - Method 2 BACKWARD COMPATIBILITY FAILED: Session not found across tenants',
-              );
-            }
-          } catch (backwardCompatError) {
-            this.logger.debug(
-              '❌ OIDC Auth Debug - Method 2 BACKWARD COMPATIBILITY ERROR:',
-              backwardCompatError.message,
-            );
-          }
         } else {
           this.logger.debug(
             '❌ OIDC Auth Debug - Method 2: No OpenMeet session cookie found',
@@ -890,41 +854,6 @@ export class OidcController {
             this.logger.debug(
               '❌ OIDC Login Debug - Session validation error:',
               sessionError.message,
-            );
-          }
-        } else if (sessionCookie && !tenantCookie) {
-          this.logger.debug(
-            '🔄 OIDC Login Debug - Found old format session cookie without tenant - attempting backward compatibility',
-          );
-
-          // Backward compatibility: try to find user across all tenants
-          try {
-            const userResult =
-              await this.oidcService.findUserBySessionIdAcrossTenants(
-                Number(sessionCookie),
-              );
-
-            if (userResult) {
-              this.logger.debug(
-                '✅ OIDC Login Debug - BACKWARD COMPATIBILITY SUCCESS: Found session across tenants, user ID:',
-                userResult.user.id,
-              );
-              user = { id: userResult.user.id };
-              tenantId = userResult.tenantId;
-
-              this.logger.debug(
-                '✅ OIDC Login Debug - Tenant ID from cross-tenant lookup:',
-                tenantId,
-              );
-            } else {
-              this.logger.debug(
-                '❌ OIDC Login Debug - BACKWARD COMPATIBILITY FAILED: Session not found across tenants',
-              );
-            }
-          } catch (backwardCompatError) {
-            this.logger.debug(
-              '❌ OIDC Login Debug - BACKWARD COMPATIBILITY ERROR:',
-              backwardCompatError.message,
             );
           }
         } else {
