@@ -165,26 +165,6 @@ export class BlueskyController {
     }
   }
 
-  @Get('events/:did')
-  @ApiOperation({ summary: 'List Bluesky events' })
-  async listEvents(@Req() req, @Param('did') did: string) {
-    return await this.blueskyService.listEvents(did, req.tenantId);
-  }
-
-  @Delete('events/:did/:rkey')
-  @ApiOperation({ summary: 'Delete Bluesky event' })
-  async deleteEvent(
-    @Req() req,
-    @Param('did') did: string,
-    @Param('rkey') rkey: string,
-  ) {
-    return this.blueskyService.deleteEventRecord(
-      { sourceType: 'bluesky', sourceId: did, sourceData: { rkey } } as any,
-      did,
-      req.tenantId,
-    );
-  }
-
   @Post('admin/session/reset/:did')
   @ApiOperation({
     summary: 'Admin-only endpoint to reset a Bluesky session',

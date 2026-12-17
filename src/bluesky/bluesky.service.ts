@@ -633,29 +633,6 @@ export class BlueskyService {
     }
   }
 
-  async listEvents(did: string, tenantId: string): Promise<any[]> {
-    try {
-      const agent = await this.resumeSession(tenantId, did);
-
-      // Get collection name with appropriate suffix
-      const eventCollection = this.blueskyIdService.applyCollectionSuffix(
-        BLUESKY_COLLECTIONS.EVENT,
-      );
-
-      const response = await agent.com.atproto.repo.listRecords({
-        repo: did,
-        collection: eventCollection,
-      });
-      return response.data.records;
-    } catch (error) {
-      this.logger.error('Failed to list Bluesky events:', error);
-      // Throw a more user-friendly error
-      throw new Error(
-        'Unable to access Bluesky events. Please try logging out and back in.',
-      );
-    }
-  }
-
   async tryResumeSession(tenantId: string, did: string): Promise<Agent> {
     try {
       // Direct approach without using the lock mechanism
