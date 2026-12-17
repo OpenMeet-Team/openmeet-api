@@ -22,7 +22,11 @@ import { GlobalMatrixValidationService } from '../services/global-matrix-validat
 import { GroupMemberQueryService } from '../../group-member/group-member-query.service';
 import { GroupRoleService } from '../../group-role/group-role.service';
 import { GroupRole } from '../../core/constants/constant';
-import { getTenantConfig, fetchTenants } from '../../utils/tenant-config';
+import {
+  fetchAcceptedTenants,
+  getTenantConfig,
+  isTenantAccepted,
+} from '../../utils/tenant-config';
 
 @ApiTags('Matrix Application Service')
 @TenantPublic()
@@ -268,6 +272,13 @@ export class MatrixAppServiceController {
       const [localpart] = aliasWithoutHash.split(':');
 
       this.logger.debug(`Parsing room alias localpart: ${localpart}`);
+
+      // Every alias ends in -{tenantId}. One for a tenant this API does not
+      // serve (SINGLE_TENANT_ID) is answered like one for an unknown room.
+      if (!isTenantAccepted(localpart.split('-').pop())) {
+        this.logger.warn(`Room alias names a tenant not served: ${roomAlias}`);
+        return { error: 'Room not found' };
+      }
 
       // Parse the localpart to extract entity information
       if (localpart.startsWith('event-')) {
@@ -704,6 +715,11 @@ export class MatrixAppServiceController {
       const tenantId = parts[parts.length - 1]; // Last part is tenant ID
       const entitySlug = parts.slice(1, -1).join('-'); // Everything between type and tenant
 
+      if (!isTenantAccepted(tenantId)) {
+        this.logger.warn(`Room alias names a tenant not served: ${alias}`);
+        return;
+      }
+
       if (entityType === 'event') {
         await this.configureEventRoom(roomId, entitySlug, tenantId, alias);
       } else if (entityType === 'group') {
@@ -874,8 +890,9 @@ export class MatrixAppServiceController {
         `🚪 JOIN ATTEMPT: User ${sender} trying to join room ${room_id}`,
       );
 
-      // Find which tenant owns this room by checking canonical alias across all tenants
-      const tenants = fetchTenants();
+      // Find which tenant owns this room by checking canonical alias across all
+      // tenants this API serves
+      const tenants = fetchAcceptedTenants();
       let roomAlias: string | null = null;
       let owningTenantId: string | null = null;
 
@@ -982,6 +999,11 @@ export class MatrixAppServiceController {
       const entityType = parts[0]; // 'event' or 'group'
       const tenantId = parts[parts.length - 1]; // Last part is tenant ID
       const entitySlug = parts.slice(1, -1).join('-'); // Everything between type and tenant
+
+      // A room of a tenant this API does not serve (SINGLE_TENANT_ID) is not ours to handle.
+      if (!isTenantAccepted(tenantId)) {
+        return null;
+      }
 
       return { entityType, entitySlug, tenantId };
     } catch (error) {
@@ -1414,8 +1436,8 @@ export class MatrixAppServiceController {
         `🔄 POWER SYNC: Handling user activity: ${sender} in room ${room_id}`,
       );
 
-      // Find which tenant owns this room
-      const tenants = fetchTenants();
+      // Find which tenant owns this room, among the tenants this API serves
+      const tenants = fetchAcceptedTenants();
       let roomAlias: string | null = null;
       let owningTenantId: string | null = null;
 

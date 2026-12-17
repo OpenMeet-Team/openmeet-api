@@ -346,4 +346,158 @@ describe('MatrixAppServiceController', () => {
       expect(result).toEqual({ error: 'Room not found' });
     });
   });
+
+  describe('with SINGLE_TENANT_ID set', () => {
+    const saved = {
+      single: process.env.SINGLE_TENANT_ID,
+      tenants: process.env.TENANTS_B64,
+    };
+    const mockRoomService = mockMatrixRoomService as any;
+    const mockValidation = mockGlobalMatrixValidationService as any;
+
+    beforeEach(() => {
+      process.env.SINGLE_TENANT_ID = 'tenantB';
+      // tenantA is listed first, so a loop over every tenant reaches it first.
+      process.env.TENANTS_B64 = Buffer.from(
+        JSON.stringify([
+          { id: 'tenantA', name: 'A' },
+          { id: 'tenantB', name: 'B' },
+        ]),
+      ).toString('base64');
+      mockEventQueryService.showEventBySlugWithTenant.mockResolvedValue(null);
+      mockValidation.getUserByMatrixHandle = jest.fn().mockResolvedValue(null);
+      mockRoomService.getRoomCanonicalAlias = jest.fn();
+    });
+
+    afterAll(() => {
+      if (saved.single === undefined) delete process.env.SINGLE_TENANT_ID;
+      else process.env.SINGLE_TENANT_ID = saved.single;
+      if (saved.tenants === undefined) delete process.env.TENANTS_B64;
+      else process.env.TENANTS_B64 = saved.tenants;
+    });
+
+    const tenantsAskedFor = (mock: jest.Mock, tenantArg: number) =>
+      mock.mock.calls.map((args) => args[tenantArg]);
+
+    describe('room alias queries', () => {
+      it('should look up an event of the configured tenant', async () => {
+        await controller.queryRoomStandard(
+          '#event-my-event-tenantB:matrix.openmeet.net',
+          'Bearer test-hs-token',
+        );
+
+        expect(
+          mockEventQueryService.showEventBySlugWithTenant,
+        ).toHaveBeenCalledWith('my-event', 'tenantB');
+      });
+
+      it('should answer "Room not found" for an alias of another tenant, without looking it up', async () => {
+        for (const alias of [
+          '#event-my-event-tenantA:matrix.openmeet.net',
+          '#group-my-group-tenantA:matrix.openmeet.net',
+          '#dm-alice-bob-tenantA:matrix.openmeet.net',
+          '#event-my-event-no-such-tenant:matrix.openmeet.net',
+        ]) {
+          const result = await controller.queryRoomStandard(
+            alias,
+            'Bearer test-hs-token',
+          );
+          expect(result).toEqual({ error: 'Room not found' });
+        }
+
+        expect(
+          mockEventQueryService.showEventBySlugWithTenant,
+        ).not.toHaveBeenCalled();
+        expect(
+          mockTenantConnectionService.getTenantConnection,
+        ).not.toHaveBeenCalled();
+        expect(mockValidation.getUserByMatrixHandle).not.toHaveBeenCalled();
+        expect(mockMatrixRoomService.createEntityRoom).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('canonical alias events', () => {
+      const aliasEvent = (alias: string) => ({
+        type: 'm.room.canonical_alias',
+        room_id: '!room:matrix.openmeet.net',
+        sender: '@someone:matrix.openmeet.net',
+        content: { alias },
+      });
+
+      it('should configure the room of the configured tenant', async () => {
+        await controller.handleTransaction(
+          'txn-1',
+          {
+            events: [aliasEvent('#event-my-event-tenantB:matrix.openmeet.net')],
+          },
+          'Bearer test-hs-token',
+        );
+
+        expect(
+          mockEventQueryService.showEventBySlugWithTenant,
+        ).toHaveBeenCalledWith('my-event', 'tenantB');
+      });
+
+      it('should ignore an alias of another tenant', async () => {
+        const result = await controller.handleTransaction(
+          'txn-2',
+          {
+            events: [aliasEvent('#event-my-event-tenantA:matrix.openmeet.net')],
+          },
+          'Bearer test-hs-token',
+        );
+
+        expect(result).toEqual({});
+        expect(
+          mockEventQueryService.showEventBySlugWithTenant,
+        ).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('room joins', () => {
+      const joinEvent = {
+        type: 'm.room.member',
+        room_id: '!room:matrix.openmeet.net',
+        sender: '@alice:matrix.openmeet.net',
+        state_key: '@alice:matrix.openmeet.net',
+        content: { membership: 'join' },
+      };
+
+      it("should look for the room only with the configured tenant's bot", async () => {
+        mockRoomService.getRoomCanonicalAlias.mockResolvedValue(
+          '#event-my-event-tenantB:matrix.openmeet.net',
+        );
+
+        await controller.handleTransaction(
+          'txn-3',
+          { events: [joinEvent] },
+          'Bearer test-hs-token',
+        );
+
+        expect(
+          tenantsAskedFor(mockRoomService.getRoomCanonicalAlias, 1),
+        ).not.toContain('tenantA');
+        expect(
+          tenantsAskedFor(mockEventQueryService.showEventBySlugWithTenant, 1),
+        ).toEqual(['tenantB', 'tenantB']);
+      });
+
+      it('should do nothing for a room whose alias names another tenant', async () => {
+        mockRoomService.getRoomCanonicalAlias.mockResolvedValue(
+          '#event-my-event-tenantA:matrix.openmeet.net',
+        );
+
+        const result = await controller.handleTransaction(
+          'txn-4',
+          { events: [joinEvent] },
+          'Bearer test-hs-token',
+        );
+
+        expect(result).toEqual({});
+        expect(
+          mockEventQueryService.showEventBySlugWithTenant,
+        ).not.toHaveBeenCalled();
+      });
+    });
+  });
 });
