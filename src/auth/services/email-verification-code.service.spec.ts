@@ -26,6 +26,10 @@ describe('EmailVerificationCodeService', () => {
       cacheStore.delete(key);
       return Promise.resolve();
     }),
+    // Redis DEL's reply: 1 if this call removed the key, 0 if it was gone
+    delCount: jest.fn((key: string) =>
+      Promise.resolve(cacheStore.delete(key) ? 1 : 0),
+    ),
   };
 
   const mockConfigService = {
@@ -185,6 +189,34 @@ describe('EmailVerificationCodeService', () => {
       ]);
 
       expect(results.filter((result) => result !== null)).toHaveLength(1);
+    });
+
+    it('should leave a code usable after a try with the wrong email', async () => {
+      const code = await service.generateCode(
+        1,
+        'tenant',
+        'correct@example.com',
+      );
+
+      const wrongEmail = await service.validateCode(code, 'wrong@example.com');
+      const rightEmail = await service.validateCode(
+        code,
+        'correct@example.com',
+      );
+
+      expect(wrongEmail).toBeNull();
+      expect(rightEmail).not.toBeNull();
+      expect(rightEmail?.userId).toBe(1);
+    });
+
+    it('should refuse a code it could not delete', async () => {
+      const email = 'user@example.com';
+      const code = await service.generateCode(789, 'tenant', email);
+      mockElastiCacheService.delCount.mockResolvedValueOnce(0);
+
+      const result = await service.validateCode(code, email);
+
+      expect(result).toBeNull();
     });
 
     it('should return null for non-existent code', async () => {

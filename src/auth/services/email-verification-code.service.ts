@@ -150,8 +150,16 @@ export class EmailVerificationCodeService {
         return null;
       }
 
-      // Consume the code (one-time use)
-      await this.elastiCacheService.del(key);
+      // Use the code up. Only the request whose delete removed it succeeds,
+      // so a code is accepted once even when two requests send it at the
+      // same moment. A code that failed the email check above stays for its
+      // owner.
+      const removed = await this.elastiCacheService.delCount(key);
+      if (removed !== 1) {
+        this.logger.debug('Email verification code was not removed');
+        return null;
+      }
+
       this.logger.log(
         `Email verification code validated and consumed for user ${data.userId}`,
       );

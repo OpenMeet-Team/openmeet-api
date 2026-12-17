@@ -310,6 +310,25 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * Delete a key and say whether this call removed it: 1 if it did, 0 if
+   * the key was already gone. Any failure counts as 0, so a caller never
+   * treats a key it didn't delete as used up. The key isn't logged, since
+   * keys can hold one-time codes.
+   */
+  async delCount(key: string): Promise<number> {
+    try {
+      if (!this.redis?.isOpen) {
+        this.logger.warn('Redis client is not connected, nothing deleted');
+        return 0;
+      }
+      return await this.redis.del(key);
+    } catch (error) {
+      this.logger.error(`Failed to delete a cache key: ${error.message}`);
+      return 0;
+    }
+  }
+
   async del(key: string): Promise<void> {
     try {
       if (!this.redis?.isOpen) {
