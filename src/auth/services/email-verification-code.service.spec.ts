@@ -175,6 +175,18 @@ describe('EmailVerificationCodeService', () => {
       expect(secondUse).toBeNull();
     });
 
+    it('should accept a code only once when two requests use it at the same time', async () => {
+      const email = 'user@example.com';
+      const code = await service.generateCode(789, 'tenant', email);
+
+      const results = await Promise.all([
+        service.validateCode(code, email),
+        service.validateCode(code, email),
+      ]);
+
+      expect(results.filter((result) => result !== null)).toHaveLength(1);
+    });
+
     it('should return null for non-existent code', async () => {
       const result = await service.validateCode('999999', 'any@example.com');
 
