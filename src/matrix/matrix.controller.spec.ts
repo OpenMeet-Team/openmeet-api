@@ -1,4 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { RequestMethod } from '@nestjs/common';
+import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { MatrixController } from './matrix.controller';
 import { MatrixUserService } from './services/matrix-user.service';
 import { MatrixRoomService } from './services/matrix-room.service';
@@ -244,6 +246,30 @@ describe('MatrixController', () => {
       await expect(
         controller.provisionMatrixUser(mockUser as any, mockRequest),
       ).rejects.toThrow(error);
+    });
+  });
+
+  describe('routes', () => {
+    const routes = () =>
+      Object.getOwnPropertyNames(MatrixController.prototype)
+        .filter((name) => name !== 'constructor')
+        .map((name) => MatrixController.prototype[name])
+        .filter(
+          (handler) =>
+            typeof handler === 'function' &&
+            Reflect.hasMetadata(PATH_METADATA, handler),
+        )
+        .map(
+          (handler) =>
+            `${RequestMethod[Reflect.getMetadata(METHOD_METADATA, handler)]} ${Reflect.getMetadata(PATH_METADATA, handler)}`,
+        );
+
+    it('should list the controller routes', () => {
+      expect(routes()).toContain('POST provision-user');
+    });
+
+    it('should not serve the removed attendee sync route', () => {
+      expect(routes()).not.toContain('POST admin/sync-all-attendees');
     });
   });
 });
