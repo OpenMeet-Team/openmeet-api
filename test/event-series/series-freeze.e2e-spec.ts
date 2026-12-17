@@ -1,7 +1,17 @@
 import request from 'supertest';
+import { Client } from 'pg';
+import { ulid } from 'ulid';
 import { TESTING_APP_URL, TESTING_TENANT_ID } from '../utils/constants';
-import { loginAsTester, createEvent, updateEvent } from '../utils/functions';
-import { EventType } from '../../src/core/constants/constant';
+import {
+  loginAsTester,
+  createEvent,
+  updateEvent,
+  createTestUser,
+} from '../utils/functions';
+import {
+  EventAttendeeStatus,
+  EventType,
+} from '../../src/core/constants/constant';
 
 jest.setTimeout(60000);
 
@@ -25,8 +35,8 @@ describe('Event series are no longer available (e2e)', () => {
     return date.toISOString();
   }
 
-  function eventPayload(name: string) {
-    const start = startDate(7);
+  function eventPayload(name: string, daysAhead = 7) {
+    const start = startDate(daysAhead);
     return {
       name,
       description: 'An ordinary event',
@@ -243,6 +253,179 @@ describe('Event series are no longer available (e2e)', () => {
       });
       expect(resaved.name).toBe('Renamed again');
       expect(resaved.seriesSlug).toBeNull();
+    });
+  });
+
+  describe('an event that already belongs to a series', () => {
+    // A series cannot be created over HTTP any more, so the series row is
+    // seeded directly and two ordinary events are attached to it.
+    const schema = `tenant_${TESTING_TENANT_ID}`;
+    const seriesSlug = `series-freeze-${Date.now()}`;
+    let pgClient: Client;
+    let occurrence: { slug: string; name: string };
+    let otherOccurrence: { slug: string; name: string };
+
+    function showEvent(slug: string) {
+      return request(TESTING_APP_URL)
+        .get(`/api/events/${slug}`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('x-tenant-id', TESTING_TENANT_ID);
+    }
+
+    beforeAll(async () => {
+      occurrence = await createEvent(
+        TESTING_APP_URL,
+        token,
+        eventPayload(`Series freeze occurrence one ${Date.now()}`, 14),
+      );
+      otherOccurrence = await createEvent(
+        TESTING_APP_URL,
+        token,
+        eventPayload(`Series freeze occurrence two ${Date.now()}`, 21),
+      );
+      createdSlugs.push(occurrence.slug, otherOccurrence.slug);
+
+      pgClient = new Client({
+        host: process.env.DATABASE_HOST,
+        port: parseInt(process.env.DATABASE_PORT || '5432', 10),
+        user: process.env.DATABASE_USERNAME,
+        password: process.env.DATABASE_PASSWORD,
+        database: process.env.DATABASE_NAME,
+      });
+      await pgClient.connect();
+
+      const inserted = await pgClient.query(
+        `INSERT INTO "${schema}"."eventSeries"
+           ("ulid", "name", "slug", "timeZone", "recurrenceRule",
+            "recurrenceExceptions", "userId")
+         SELECT $1, $2, $3, 'UTC', $4::jsonb, $5::jsonb, e."userId"
+         FROM "${schema}"."events" e
+         WHERE e."slug" = $6`,
+        [
+          ulid().toLowerCase(),
+          'Series freeze series',
+          seriesSlug,
+          JSON.stringify({ frequency: 'WEEKLY', interval: 1, count: 3 }),
+          JSON.stringify([startDate(28)]),
+          occurrence.slug,
+        ],
+      );
+      expect(inserted.rowCount).toBe(1);
+
+      const attached = await pgClient.query(
+        `UPDATE "${schema}"."events" SET "seriesSlug" = $1
+         WHERE "slug" = ANY($2)`,
+        [seriesSlug, [occurrence.slug, otherOccurrence.slug]],
+      );
+      expect(attached.rowCount).toBe(2);
+    });
+
+    afterAll(async () => {
+      if (!pgClient) {
+        return;
+      }
+      await pgClient
+        .query(
+          `UPDATE "${schema}"."events" SET "seriesSlug" = NULL
+           WHERE "seriesSlug" = $1`,
+          [seriesSlug],
+        )
+        .catch(() => undefined);
+      await pgClient
+        .query(`DELETE FROM "${schema}"."eventSeries" WHERE "slug" = $1`, [
+          seriesSlug,
+        ])
+        .catch(() => undefined);
+      await pgClient.end().catch(() => undefined);
+    });
+
+    it('should show the event with its series', async () => {
+      const response = await showEvent(occurrence.slug);
+
+      expect(response.status).toBe(200);
+      expect(response.body.seriesSlug).toBe(seriesSlug);
+    });
+
+    it('should update only that event when it is saved with its own series', async () => {
+      const renamed = await updateEvent(
+        TESTING_APP_URL,
+        token,
+        occurrence.slug,
+        { name: 'Renamed occurrence', seriesSlug },
+      );
+      expect(renamed.name).toBe('Renamed occurrence');
+      expect(renamed.seriesSlug).toBe(seriesSlug);
+
+      const other = await showEvent(otherOccurrence.slug);
+      expect(other.status).toBe(200);
+      expect(other.body.name).toBe(otherOccurrence.name);
+      expect(other.body.seriesSlug).toBe(seriesSlug);
+    });
+
+    it('should refuse to move the event to a different series', async () => {
+      const response = await request(TESTING_APP_URL)
+        .patch(`/api/events/${occurrence.slug}`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('x-tenant-id', TESTING_TENANT_ID)
+        .send({ seriesSlug: 'another-series' });
+
+      expect(response.status).toBe(400);
+      expect(response.body.message).toMatch(seriesUnavailable);
+
+      const after = await showEvent(occurrence.slug);
+      expect(after.body.seriesSlug).toBe(seriesSlug);
+    });
+
+    it('should accept an RSVP', async () => {
+      const attendee = await createTestUser(
+        TESTING_APP_URL,
+        TESTING_TENANT_ID,
+        `series.freeze.attendee.${Date.now()}@example.com`,
+        'Series',
+        'Attendee',
+      );
+
+      const response = await request(TESTING_APP_URL)
+        .post(`/api/events/${occurrence.slug}/attend`)
+        .set('Authorization', `Bearer ${attendee.token}`)
+        .set('x-tenant-id', TESTING_TENANT_ID)
+        .send({});
+
+      expect(response.status).toBe(201);
+      expect(response.body.status).toBe(EventAttendeeStatus.Confirmed);
+    });
+
+    it('should export the event as a single occurrence', async () => {
+      const response = await request(TESTING_APP_URL)
+        .get(`/api/events/${occurrence.slug}/calendar`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('x-tenant-id', TESTING_TENANT_ID)
+        .set('Accept', 'text/calendar');
+
+      expect(response.status).toBe(200);
+      // Only the VEVENT: a VTIMEZONE has its own RRULE for daylight saving.
+      const vevents: string[] =
+        response.text.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/g) ?? [];
+      expect(vevents).toHaveLength(1);
+      expect(vevents[0]).toContain('SUMMARY:Renamed occurrence');
+      expect(vevents[0]).not.toMatch(/RRULE/);
+      expect(vevents[0]).not.toMatch(/EXDATE/);
+    });
+
+    it('should delete the event and keep the other event in the series', async () => {
+      const response = await request(TESTING_APP_URL)
+        .delete(`/api/events/${occurrence.slug}`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('x-tenant-id', TESTING_TENANT_ID);
+      expect(response.status).toBe(200);
+
+      const deleted = await showEvent(occurrence.slug);
+      expect(deleted.status).toBe(404);
+
+      const other = await showEvent(otherOccurrence.slug);
+      expect(other.status).toBe(200);
+      expect(other.body.name).toBe(otherOccurrence.name);
+      expect(other.body.seriesSlug).toBe(seriesSlug);
     });
   });
 
