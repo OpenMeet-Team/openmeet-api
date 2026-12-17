@@ -9,6 +9,26 @@ import { TempAuthCodeService } from '../auth/services/temp-auth-code.service';
 import { UserService } from '../user/user.service';
 import { MatrixRoomService } from '../matrix/services/matrix-room.service';
 import { SessionService } from '../session/session.service';
+import * as tenantConfig from '../utils/tenant-config';
+
+/**
+ * A stand-in for a service on which every method resolves to a signed-in
+ * user, apart from the ones given. Tests that use it fail if any lookup is
+ * allowed to sign the caller in.
+ */
+function everyLookupFindsAUser(
+  service: { prototype: object },
+  given: Record<string, jest.Mock> = {},
+): Record<string, jest.Mock> {
+  const found = { id: 42, user: { id: 42 }, tenantId: 'tenant123' };
+  const stand: Record<string, jest.Mock> = {};
+  for (const name of Object.getOwnPropertyNames(service.prototype)) {
+    if (name !== 'constructor') {
+      stand[name] = jest.fn().mockResolvedValue(found);
+    }
+  }
+  return { ...stand, ...given };
+}
 
 describe('OidcController', () => {
   let controller: OidcController;
@@ -486,6 +506,111 @@ describe('OidcController', () => {
         expect(mockTempAuthCodeService.generateAuthCode).not.toHaveBeenCalled();
       });
     });
+
+    describe('session cookie without the tenant cookie', () => {
+      const cookies = { oidc_session: 'session123' };
+      let oidcService: Record<string, jest.Mock>;
+      let sessionService: Record<string, jest.Mock>;
+
+      beforeEach(() => {
+        oidcService = everyLookupFindsAUser(OidcService, {
+          handleAuthorization: jest.fn().mockReturnValue({
+            redirect_url: `${authParams.redirectUri}?code=auth123`,
+          }),
+        });
+        sessionService = everyLookupFindsAUser(SessionService);
+        (controller as any).oidcService = oidcService;
+        (controller as any).sessionService = sessionService;
+      });
+
+      it('should send the user to sign in, not treat the cookie as a sign-in', async () => {
+        const mockRequest = { query: {}, headers: {}, cookies } as any;
+        const mockResponse = {
+          redirect: jest.fn(),
+          clearCookie: jest.fn(),
+        } as any;
+
+        await controller.authorize(
+          mockRequest,
+          mockResponse,
+          authParams.clientId,
+          authParams.redirectUri,
+          authParams.responseType,
+          authParams.scope,
+          authParams.state,
+          authParams.nonce,
+        );
+
+        expect(oidcService.handleAuthorization).not.toHaveBeenCalled();
+        expect(sessionService.findBySecureId).not.toHaveBeenCalled();
+        expect(mockResponse.redirect).toHaveBeenCalledTimes(1);
+        expect(mockResponse.redirect.mock.calls[0][0]).toContain(
+          '/api/oidc/login',
+        );
+      });
+
+      it('should answer login_required to a web client with prompt=none', async () => {
+        const mockRequest = { query: {}, headers: {}, cookies } as any;
+        const mockResponse = {
+          redirect: jest.fn(),
+          clearCookie: jest.fn(),
+        } as any;
+
+        await controller.authorize(
+          mockRequest,
+          mockResponse,
+          'web-client',
+          'https://app.example.com/callback',
+          authParams.responseType,
+          authParams.scope,
+          authParams.state,
+          authParams.nonce,
+          undefined, // auth_code
+          'none', // prompt
+        );
+
+        expect(oidcService.handleAuthorization).not.toHaveBeenCalled();
+        expect(sessionService.findBySecureId).not.toHaveBeenCalled();
+        expect(mockResponse.redirect).toHaveBeenCalledTimes(1);
+        expect(mockResponse.redirect.mock.calls[0][0]).toContain(
+          'error=login_required',
+        );
+      });
+
+      it('should clear both cookies and send a Matrix client with prompt=none to sign in', async () => {
+        const mockRequest = {
+          query: {},
+          headers: { 'user-agent': 'Element/1.11.0' },
+          cookies,
+        } as any;
+        const mockResponse = {
+          redirect: jest.fn(),
+          clearCookie: jest.fn(),
+        } as any;
+
+        await controller.authorize(
+          mockRequest,
+          mockResponse,
+          authParams.clientId,
+          authParams.redirectUri,
+          authParams.responseType,
+          authParams.scope,
+          authParams.state,
+          authParams.nonce,
+          undefined, // auth_code
+          'none', // prompt
+        );
+
+        expect(oidcService.handleAuthorization).not.toHaveBeenCalled();
+        expect(sessionService.findBySecureId).not.toHaveBeenCalled();
+        expect(mockResponse.clearCookie).toHaveBeenCalledWith('oidc_session');
+        expect(mockResponse.clearCookie).toHaveBeenCalledWith('oidc_tenant');
+        expect(mockResponse.redirect).toHaveBeenCalledTimes(1);
+        expect(mockResponse.redirect.mock.calls[0][0]).toContain(
+          '/api/oidc/login',
+        );
+      });
+    });
   });
 
   describe('token', () => {
@@ -672,6 +797,55 @@ describe('OidcController', () => {
       const htmlContent = mockResponse.send.mock.calls[0][0];
       expect(htmlContent).not.toContain('name="state"');
       expect(htmlContent).not.toContain('name="nonce"');
+    });
+
+    describe('session cookie without the tenant cookie', () => {
+      let sessionService: Record<string, jest.Mock>;
+
+      beforeEach(() => {
+        (controller as any).oidcService = everyLookupFindsAUser(OidcService);
+        sessionService = everyLookupFindsAUser(SessionService);
+        (controller as any).sessionService = sessionService;
+        // Any tenant the flow names is valid, so it would be followed.
+        jest
+          .spyOn(tenantConfig, 'getTenantConfig')
+          .mockReturnValue({ id: 'tenant123' } as any);
+      });
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      it('should show the sign-in form, not treat the cookie as a sign-in', async () => {
+        const mockRequest = {
+          cookies: { oidc_session: 'session123' },
+          headers: {},
+          query: {},
+        } as any;
+        const mockResponse = {
+          setHeader: jest.fn(),
+          send: jest.fn(),
+          redirect: jest.fn(),
+        } as any;
+
+        await controller.showLoginForm(
+          mockRequest,
+          mockResponse,
+          loginParams.clientId,
+          loginParams.redirectUri,
+          loginParams.responseType,
+          loginParams.scope,
+          loginParams.state,
+          loginParams.nonce,
+        );
+
+        expect(sessionService.findBySecureId).not.toHaveBeenCalled();
+        expect(mockResponse.redirect).not.toHaveBeenCalled();
+        expect(mockResponse.send).toHaveBeenCalledTimes(1);
+        expect(mockResponse.send.mock.calls[0][0]).toContain(
+          'Sign in to OpenMeet',
+        );
+      });
     });
   });
 });
