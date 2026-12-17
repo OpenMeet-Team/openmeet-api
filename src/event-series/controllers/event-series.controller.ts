@@ -31,12 +31,20 @@ import { EventResponseDto } from '../../event/dto/event-response.dto';
 import { JWTAuthGuard } from '../../auth/auth.guard';
 import { TenantGuard } from '../../tenant/tenant.guard';
 import { OccurrencePreviewDto } from '../dto/occurrence-preview.dto';
+import { EventSeriesUnavailableGuard } from '../event-series-unavailable.guard';
 
 @ApiTags('event-series')
 @Controller('event-series')
-@UseGuards(JWTAuthGuard, TenantGuard)
+@ApiResponse({
+  status: HttpStatus.GONE,
+  description: 'Event series are no longer available',
+})
+@UseGuards(EventSeriesUnavailableGuard, JWTAuthGuard, TenantGuard)
 /**
  * Controller for managing event series and their occurrences.
+ *
+ * Event series are no longer available: every route answers 410 Gone
+ * (EventSeriesUnavailableGuard). The handlers below are kept unchanged.
  *
  * Event Series represent recurring events with a recurrence pattern (like "every Monday")
  * and can generate multiple event occurrences. The recurrence pattern follows the RFC 5545 (iCalendar)

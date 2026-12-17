@@ -51,6 +51,7 @@ import { BLUESKY_COLLECTIONS } from '../../bluesky/BlueskyTypes';
 import { AtprotoPublisherService } from '../../atproto-publisher/atproto-publisher.service';
 import { markAtprotoSynced } from '../../atproto-publisher/atproto-sync.utils';
 import { SyncAtprotoResponseDto } from '../dto/sync-atproto-response.dto';
+import { EVENT_SERIES_UNAVAILABLE_MESSAGE } from '../../event-series/event-series-unavailable.guard';
 import { TID } from '@atproto/common-web';
 
 @Injectable({ scope: Scope.REQUEST })
@@ -109,6 +110,13 @@ export class EventManagementService {
     this.logger.debug(
       `Creating event with dto: ${JSON.stringify(createEventDto)}`,
     );
+
+    // Event series are no longer available. This also stops every series
+    // path that creates its occurrences through this method.
+    this.refuseSeriesFields([
+      ...this.recurrenceFieldsSet(createEventDto),
+      ...(createEventDto.seriesSlug ? ['seriesSlug'] : []),
+    ]);
 
     await this.initializeRepository();
 
@@ -570,6 +578,10 @@ export class EventManagementService {
     if (!event) {
       throw new NotFoundException(`Event with slug ${slug} not found`);
     }
+
+    // Event series are no longer available: an update changes only this
+    // event, never its series or the series' other events.
+    this.refuseSeriesFields(this.seriesFieldsChanged(updateEventDto, event));
 
     // Validate capacity reduction - cannot reduce below confirmed attendees
     if (
@@ -2202,103 +2214,81 @@ export class EventManagementService {
     await this.eventRepository.delete(id);
   }
 
-  // Note: Recurrence management is now handled by EventSeries functionality
-  // The following methods are kept for backward compatibility but delegate to EventSeriesService
+  // Event series are no longer available. These two methods created and
+  // updated a series; they now refuse, so callers get a clear error.
 
-  async createRecurringEvent(
-    createEventDto: CreateEventDto,
-    userId: number,
+  createRecurringEvent(
+    _createEventDto: CreateEventDto,
+    _userId: number,
   ): Promise<EventEntity> {
-    // First create the template event
-    const templateEvent = await this.create(createEventDto, userId);
-
-    // Create a series with the template event's slug
-    const series = await this.eventSeriesService.create(
-      {
-        name: createEventDto.name,
-        description: createEventDto.description,
-        recurrenceRule: createEventDto.recurrenceRule || {
-          frequency: RecurrenceFrequency.WEEKLY,
-          interval: 1,
-        },
-        templateEventSlug: templateEvent.slug,
-        groupId: createEventDto.group?.id,
-        imageId: createEventDto.image?.id,
-        sourceType: createEventDto.sourceType
-          ? String(createEventDto.sourceType)
-          : undefined,
-        sourceId: createEventDto.sourceId
-          ? String(createEventDto.sourceId)
-          : undefined,
-        sourceUrl: createEventDto.sourceUrl
-          ? String(createEventDto.sourceUrl)
-          : undefined,
-        sourceData: createEventDto.sourceData || undefined,
-        // Matrix room ID isn't in the CreateEventDto, so omit it
-      },
-      userId,
+    return Promise.reject(
+      new BadRequestException(EVENT_SERIES_UNAVAILABLE_MESSAGE),
     );
-
-    // Return the template event from the series
-    return series.templateEvent;
   }
 
-  async updateRecurringEvent(
-    id: number,
-    updateEventDto: UpdateEventDto,
-    userId: number,
+  updateRecurringEvent(
+    _id: number,
+    _updateEventDto: UpdateEventDto,
+    _userId: number,
   ): Promise<EventEntity> {
-    const event = await this.eventRepository.findOne({
-      where: { id },
-      relations: ['series'],
-    });
+    return Promise.reject(
+      new BadRequestException(EVENT_SERIES_UNAVAILABLE_MESSAGE),
+    );
+  }
 
-    if (!event) {
-      throw new NotFoundException(`Event with ID ${id} not found`);
+  /**
+   * Recurrence fields a create or update request sets.
+   */
+  private recurrenceFieldsSet(
+    dto: Pick<
+      CreateEventDto,
+      | 'recurrenceRule'
+      | 'recurrenceExceptions'
+      | 'recurrenceUntil'
+      | 'recurrenceCount'
+    >,
+  ): string[] {
+    const fields: string[] = [];
+    if (dto.recurrenceRule != null) fields.push('recurrenceRule');
+    if (dto.recurrenceExceptions?.length) fields.push('recurrenceExceptions');
+    if (dto.recurrenceUntil != null) fields.push('recurrenceUntil');
+    if (dto.recurrenceCount != null) fields.push('recurrenceCount');
+    return fields;
+  }
+
+  /**
+   * Series fields an update request would change on the event. The web app's
+   * edit form sends back the series fields an event already has, so a value
+   * equal to the event's own is not a change.
+   */
+  private seriesFieldsChanged(
+    dto: UpdateEventDto,
+    event: EventEntity,
+  ): string[] {
+    const fields = this.recurrenceFieldsSet(dto);
+    const currentSeriesSlug = event.seriesSlug || null;
+
+    if (
+      dto.seriesSlug !== undefined &&
+      (dto.seriesSlug || null) !== currentSeriesSlug
+    ) {
+      fields.push('seriesSlug');
     }
+    if (dto.seriesId != null) {
+      fields.push('seriesId');
+    }
+    if (dto.isRecurring != null && dto.isRecurring !== !!currentSeriesSlug) {
+      fields.push('isRecurring');
+    }
+    return fields;
+  }
 
-    if (!event.series) {
+  private refuseSeriesFields(fields: string[]): void {
+    if (fields.length > 0) {
       throw new BadRequestException(
-        `Event with ID ${id} is not part of a series`,
+        `Event series are no longer available. These fields cannot be set: ${fields.join(', ')}.`,
       );
     }
-
-    // Convert the UpdateEventDto to UpdateEventSeriesDto
-    const updateEventSeriesDto = {
-      name: updateEventDto.name,
-      description: updateEventDto.description,
-      recurrenceRule: updateEventDto.recurrenceRule,
-      location: updateEventDto.location,
-      locationOnline: updateEventDto.locationOnline,
-      maxAttendees: updateEventDto.maxAttendees,
-      requireApproval: updateEventDto.requireApproval,
-      approvalQuestion: updateEventDto.approvalQuestion,
-      allowWaitlist: updateEventDto.allowWaitlist,
-      categories: updateEventDto.categories,
-      groupId: updateEventDto.group?.id,
-      imageId: updateEventDto.image?.id,
-      sourceType: updateEventDto.sourceType
-        ? String(updateEventDto.sourceType)
-        : undefined,
-      sourceId: updateEventDto.sourceId
-        ? String(updateEventDto.sourceId)
-        : undefined,
-      sourceUrl: updateEventDto.sourceUrl
-        ? String(updateEventDto.sourceUrl)
-        : undefined,
-      sourceData: updateEventDto.sourceData || undefined,
-      // Matrix room ID isn't in the UpdateEventDto, so omit it
-    };
-
-    // Update the series instead of the recurring event
-    const updatedSeries = await this.eventSeriesService.update(
-      event.series.slug,
-      updateEventSeriesDto,
-      userId,
-    );
-
-    // Return the updated template event
-    return updatedSeries.templateEvent;
   }
 
   async deleteRecurringEvent(id: number, userId: number): Promise<void> {

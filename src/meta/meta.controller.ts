@@ -14,7 +14,6 @@ import { REQUEST } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { EventQueryService } from '../event/services/event-query.service';
 import { GroupService } from '../group/group.service';
-import { EventSeriesService } from '../event-series/services/event-series.service';
 import { EventVisibility, GroupVisibility } from '../core/constants/constant';
 
 /**
@@ -39,7 +38,6 @@ export class MetaController {
     private readonly configService: ConfigService,
     private readonly eventQueryService: EventQueryService,
     private readonly groupService: GroupService,
-    private readonly eventSeriesService: EventSeriesService,
   ) {}
 
   /**
@@ -491,57 +489,14 @@ if (!/bot|crawl|spider/i.test(navigator.userAgent)) {
    * Handle event series meta tag requests
    * GET /event-series/:slug
    *
-   * The series follows the visibility of its template event, as the event
-   * meta page does: private returns 404, unlisted is served but not indexed.
+   * Event series are no longer available, so no series page is served. The
+   * events that belonged to a series keep their own event meta pages.
    */
   @Get('event-series/:slug')
-  async getEventSeriesMeta(
-    @Param('slug') slug: string,
+  getEventSeriesMeta(
+    @Param('slug') _slug: string,
     @Res({ passthrough: false }) res: Response,
-  ): Promise<void> {
-    try {
-      const series = await this.eventSeriesService.findBySlug(slug);
-
-      if (!series) {
-        this.logger.warn(`Event series not found: ${slug}`);
-        res.status(HttpStatus.NOT_FOUND).send('Event series not found');
-        return;
-      }
-
-      const templateEvent = series.templateEventSlug
-        ? await this.eventQueryService.findEventBySlug(series.templateEventSlug)
-        : null;
-
-      // Follow the template event's visibility, as the event meta page does
-      if (templateEvent?.visibility === EventVisibility.Private) {
-        this.logger.warn(
-          `Attempted to fetch meta for series of a private event: ${slug}`,
-        );
-        res.status(HttpStatus.NOT_FOUND).send('Event series not found');
-        return;
-      }
-
-      const html = this.renderMetaHTML('event-series', series);
-
-      const robotsTag =
-        templateEvent?.visibility === EventVisibility.Unlisted
-          ? 'noindex, nofollow'
-          : 'index, follow';
-
-      res.set({
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
-        Vary: 'User-Agent',
-        'X-Robots-Tag': robotsTag,
-      });
-
-      this.logger.debug(`Served meta HTML for event series: ${slug}`);
-      res.send(html);
-    } catch (error) {
-      this.logger.error(`Error fetching event series meta for ${slug}:`, error);
-      res
-        .status(HttpStatus.INTERNAL_SERVER_ERROR)
-        .send('Error fetching event series');
-    }
+  ): void {
+    res.status(HttpStatus.NOT_FOUND).send('Event series not found');
   }
 }

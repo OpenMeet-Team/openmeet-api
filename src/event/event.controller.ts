@@ -46,6 +46,7 @@ import { EventQueryService } from './services/event-query.service';
 import { EventRecommendationService } from './services/event-recommendation.service';
 import { ICalendarService } from './services/ical/ical.service';
 import { EventSeriesOccurrenceService } from '../event-series/services/event-series-occurrence.service';
+import { EventSeriesUnavailableGuard } from '../event-series/event-series-unavailable.guard';
 import { Logger } from '@nestjs/common';
 import {
   SendAdminMessageDto,
@@ -366,15 +367,13 @@ export class EventController {
   /**
    * Modify this and future occurrences of a recurring event
    *
-   * This endpoint allows modifying a recurring event from a specific date forward.
-   * It creates a new series starting at the specified date with the modified properties,
-   * while preserving the original series up to but not including that date.
+   * Event series are no longer available: answers 410 Gone.
    */
   @Permissions({
     context: 'event',
     permissions: [EventAttendeePermission.ManageEvent],
   })
-  @UseGuards(JWTAuthGuard, PermissionsGuard)
+  @UseGuards(EventSeriesUnavailableGuard, JWTAuthGuard, PermissionsGuard)
   @Patch(':slug/occurrences/:date/future')
   @ApiOperation({
     summary: 'Modify this and all future occurrences of a recurring event',
@@ -408,14 +407,13 @@ export class EventController {
   /**
    * Get the effective event properties for a specific date
    *
-   * This endpoint returns the event properties that apply to a specific date
-   * in a recurring series, considering any split points or modifications.
+   * Event series are no longer available: answers 410 Gone.
    */
   @Permissions({
     context: 'event',
     permissions: [EventAttendeePermission.ViewEvent],
   })
-  @UseGuards(JWTAuthGuard, PermissionsGuard)
+  @UseGuards(EventSeriesUnavailableGuard, JWTAuthGuard, PermissionsGuard)
   @Get(':slug/effective-properties')
   @ApiOperation({
     summary: 'Get effective event properties for a specific date',
@@ -431,8 +429,9 @@ export class EventController {
     );
   }
 
+  // Event series are no longer available: answers 410 Gone.
   @Public()
-  @UseGuards(JWTAuthGuard, VisibilityGuard)
+  @UseGuards(EventSeriesUnavailableGuard, JWTAuthGuard, VisibilityGuard)
   @Get('series/:seriesSlug/events')
   @ApiOperation({ summary: 'Get events by series slug' })
   @Trace('event.getEventsBySeries')
