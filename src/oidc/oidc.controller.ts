@@ -23,6 +23,7 @@ import { TenantPublic } from '../tenant/tenant-public.decorator';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { getTenantConfig } from '../utils/tenant-config';
+import { escapeHtml } from '../utils/escape-html';
 import { TempAuthCodeService } from '../auth/services/temp-auth-code.service';
 import { UserService } from '../user/user.service';
 import { MatrixRoomService } from '../matrix/services/matrix-room.service';
@@ -1038,16 +1039,16 @@ export class OidcController {
       <h2>Sign in to OpenMeet</h2>
       <p>Enter your email address to continue to Matrix</p>
       <form method="POST" action="/api/oidc/login">
-        <input type="hidden" name="client_id" value="${clientId}">
-        <input type="hidden" name="redirect_uri" value="${redirectUri}">
-        <input type="hidden" name="response_type" value="${responseType}">
-        <input type="hidden" name="scope" value="${scope}">
-        ${state ? `<input type="hidden" name="state" value="${state}">` : ''}
-        ${nonce ? `<input type="hidden" name="nonce" value="${nonce}">` : ''}
+        <input type="hidden" name="client_id" value="${escapeHtml(clientId)}">
+        <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}">
+        <input type="hidden" name="response_type" value="${escapeHtml(responseType)}">
+        <input type="hidden" name="scope" value="${escapeHtml(scope)}">
+        ${state ? `<input type="hidden" name="state" value="${escapeHtml(state)}">` : ''}
+        ${nonce ? `<input type="hidden" name="nonce" value="${escapeHtml(nonce)}">` : ''}
         
         <div class="form-group">
           <label for="email">Email address</label>
-          <input type="email" id="email" name="email" value="${loginHint || ''}" required>
+          <input type="email" id="email" name="email" value="${escapeHtml(loginHint)}" required>
         </div>
         
         <button type="submit">Continue</button>
@@ -1087,7 +1088,7 @@ export class OidcController {
       <head><title>User Not Found</title></head>
       <body style="font-family: Arial, sans-serif; max-width: 400px; margin: 100px auto; padding: 20px;">
         <h2>Email not found</h2>
-        <p>We couldn't find an account with the email address <strong>${email}</strong>.</p>
+        <p>We couldn't find an account with the email address <strong>${escapeHtml(email)}</strong>.</p>
         <p>Please check your email address or contact your administrator.</p>
         <a href="javascript:history.back()">← Go back</a>
       </body>
