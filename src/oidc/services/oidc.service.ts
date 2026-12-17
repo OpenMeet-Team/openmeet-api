@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { UserService } from '../../user/user.service';
 import { Trace } from '../../utils/trace.decorator';
 import { TenantConnectionService } from '../../tenant/tenant.service';
-import { fetchTenants } from '../../utils/tenant-config';
+import { fetchAcceptedTenants } from '../../utils/tenant-config';
 import { UserEntity } from '../../user/infrastructure/persistence/relational/entities/user.entity';
 import { SessionService } from '../../session/session.service';
 import { GlobalMatrixValidationService } from '../../matrix/services/global-matrix-validation.service';
@@ -828,7 +828,8 @@ export class OidcService {
   async findUserByEmailAcrossTenants(
     email: string,
   ): Promise<{ user: UserEntity; tenantId: string } | null> {
-    const tenants = fetchTenants();
+    // Only the tenants this API serves (all, unless SINGLE_TENANT_ID is set).
+    const tenants = fetchAcceptedTenants();
 
     for (const tenant of tenants) {
       try {

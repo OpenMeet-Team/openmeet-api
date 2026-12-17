@@ -971,4 +971,154 @@ describe('OidcController', () => {
       expect(html).toContain('<strong>nobody@example.com</strong>');
     });
   });
+
+  describe('with SINGLE_TENANT_ID set', () => {
+    const saved = {
+      single: process.env.SINGLE_TENANT_ID,
+      tenants: process.env.TENANTS_B64,
+    };
+    const params = {
+      clientId: 'matrix_synapse',
+      redirectUri: 'https://matrix.openmeet.net/_synapse/client/oidc/callback',
+      responseType: 'code',
+      scope: 'openid profile email',
+      state: 'test-state',
+      nonce: 'test-nonce',
+    };
+    let mockSessionService: { findBySecureId: jest.Mock };
+    let mockJwtService: { verifyAsync: jest.Mock };
+
+    beforeEach(() => {
+      process.env.SINGLE_TENANT_ID = 'tenantB';
+      process.env.TENANTS_B64 = Buffer.from(
+        JSON.stringify([
+          { id: 'tenantA', name: 'A', frontendDomain: 'https://a.example' },
+          { id: 'tenantB', name: 'B', frontendDomain: 'https://b.example' },
+        ]),
+      ).toString('base64');
+      mockSessionService = {
+        findBySecureId: jest.fn().mockResolvedValue({ user: { id: 1 } }),
+      };
+      mockJwtService = { verifyAsync: jest.fn() };
+      (controller as any).sessionService = mockSessionService;
+      (controller as any).jwtService = mockJwtService;
+      mockOidcService.handleAuthorization.mockReturnValue({
+        redirect_url: 'https://matrix.openmeet.net/callback?code=c',
+      } as any);
+    });
+
+    afterAll(() => {
+      if (saved.single === undefined) delete process.env.SINGLE_TENANT_ID;
+      else process.env.SINGLE_TENANT_ID = saved.single;
+      if (saved.tenants === undefined) delete process.env.TENANTS_B64;
+      else process.env.TENANTS_B64 = saved.tenants;
+    });
+
+    const authorize = (cookies: Record<string, string>) => {
+      const response = { redirect: jest.fn() } as any;
+      const request = { query: {}, headers: {}, cookies } as any;
+      return controller
+        .authorize(
+          request,
+          response,
+          params.clientId,
+          params.redirectUri,
+          params.responseType,
+          params.scope,
+          params.state,
+          params.nonce,
+        )
+        .then(() => response);
+    };
+
+    const showLoginForm = (
+      cookies: Record<string, string>,
+      tenantId?: string,
+      query: Record<string, string> = {},
+    ) => {
+      const response = {
+        redirect: jest.fn(),
+        setHeader: jest.fn(),
+        send: jest.fn(),
+      } as any;
+      const request = { query, headers: {}, cookies } as any;
+      return controller
+        .showLoginForm(
+          request,
+          response,
+          params.clientId,
+          params.redirectUri,
+          params.responseType,
+          params.scope,
+          params.state,
+          params.nonce,
+          undefined,
+          tenantId,
+        )
+        .then(() => response);
+    };
+
+    describe('authorize', () => {
+      it('should sign in with a session cookie for the configured tenant', async () => {
+        const response = await authorize({
+          oidc_session: 'session-1',
+          oidc_tenant: 'tenantB',
+        });
+
+        expect(mockSessionService.findBySecureId).toHaveBeenCalledWith(
+          'session-1',
+          'tenantB',
+        );
+        expect(mockOidcService.handleAuthorization).toHaveBeenCalled();
+        expect(response.redirect).toHaveBeenCalledWith(
+          'https://matrix.openmeet.net/callback?code=c',
+        );
+      });
+
+      it('should ignore a session cookie for another tenant and ask the user to sign in', async () => {
+        const response = await authorize({
+          oidc_session: 'session-1',
+          oidc_tenant: 'tenantA',
+        });
+
+        expect(mockSessionService.findBySecureId).not.toHaveBeenCalled();
+        expect(mockOidcService.handleAuthorization).not.toHaveBeenCalled();
+        expect(response.redirect.mock.calls[0][0]).toContain('/api/oidc/login');
+      });
+    });
+
+    describe('showLoginForm', () => {
+      it('should go straight to the configured tenant named by tenant_id', async () => {
+        const response = await showLoginForm({}, 'tenantB');
+
+        expect(response.send).not.toHaveBeenCalled();
+        expect(response.redirect.mock.calls[0][0]).toContain(
+          'tenant_id=tenantB',
+        );
+      });
+
+      it('should show the email form when tenant_id names another tenant, as for an unknown one', async () => {
+        const unknown = await showLoginForm({}, 'no-such-tenant');
+        const other = await showLoginForm({}, 'tenantA');
+
+        for (const response of [unknown, other]) {
+          expect(response.redirect).not.toHaveBeenCalled();
+          expect(response.send.mock.calls[0][0]).toContain(
+            'Sign in to OpenMeet',
+          );
+        }
+      });
+
+      it('should ignore a session cookie for another tenant', async () => {
+        const response = await showLoginForm({
+          oidc_session: 'session-1',
+          oidc_tenant: 'tenantA',
+        });
+
+        expect(mockSessionService.findBySecureId).not.toHaveBeenCalled();
+        expect(response.redirect).not.toHaveBeenCalled();
+        expect(response.send.mock.calls[0][0]).toContain('Sign in to OpenMeet');
+      });
+    });
+  });
 });

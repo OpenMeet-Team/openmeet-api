@@ -22,7 +22,11 @@ import { Trace } from '../utils/trace.decorator';
 import { TenantPublic } from '../tenant/tenant-public.decorator';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { getTenantConfig } from '../utils/tenant-config';
+import {
+  assertTenantAccepted,
+  getTenantConfig,
+  isTenantAccepted,
+} from '../utils/tenant-config';
 import { escapeHtml } from '../utils/escape-html';
 import { TempAuthCodeService } from '../auth/services/temp-auth-code.service';
 import { UserService } from '../user/user.service';
@@ -223,7 +227,13 @@ export class OidcController {
           tenantCookie ? 'found' : 'not found',
         );
 
-        if (sessionCookie && tenantCookie) {
+        if (tenantCookie && !isTenantAccepted(tenantCookie)) {
+          // A tenant cookie naming a tenant this API does not serve
+          // (SINGLE_TENANT_ID) counts as no session at all.
+          this.logger.debug(
+            '❌ OIDC Auth Debug - Method 2: tenant cookie names a tenant this API does not serve',
+          );
+        } else if (sessionCookie && tenantCookie) {
           this.logger.debug(
             '🔍 OpenMeet Session Cookie DEBUG - Raw cookie analysis:',
           );
@@ -822,7 +832,13 @@ export class OidcController {
         const sessionCookie = request.cookies?.['oidc_session'];
         const tenantCookie = request.cookies?.['oidc_tenant'];
 
-        if (sessionCookie && tenantCookie) {
+        if (tenantCookie && !isTenantAccepted(tenantCookie)) {
+          // A tenant cookie naming a tenant this API does not serve
+          // (SINGLE_TENANT_ID) counts as no session at all.
+          this.logger.debug(
+            '❌ OIDC Login Debug - Tenant cookie names a tenant this API does not serve',
+          );
+        } else if (sessionCookie && tenantCookie) {
           this.logger.debug(
             '🔐 OIDC Login Debug - OpenMeet session and tenant cookies detected - validating session...',
           );
@@ -913,8 +929,9 @@ export class OidcController {
           `🏢 OIDC Login Debug - Using tenant: ${effectiveTenant} (source: ${tenantCookie ? 'cookie' : 'JWT'})`,
         );
 
-        // Validate that the tenant exists
+        // Validate that the tenant exists and is one this API serves
         try {
+          assertTenantAccepted(effectiveTenant);
           getTenantConfig(effectiveTenant);
           this.logger.debug(
             `✅ OIDC Login Debug - Tenant ${effectiveTenant} validated, redirecting directly to auth endpoint`,
@@ -974,8 +991,9 @@ export class OidcController {
         `🏢 OIDC Login Debug - Tenant ID provided (${tenantId}), skipping email prompt for tenant discovery`,
       );
 
-      // Validate that the tenant exists
+      // Validate that the tenant exists and is one this API serves
       try {
+        assertTenantAccepted(tenantId);
         getTenantConfig(tenantId);
         this.logger.debug(
           `✅ OIDC Login Debug - Tenant ${tenantId} validated, redirecting to tenant-specific auth`,
