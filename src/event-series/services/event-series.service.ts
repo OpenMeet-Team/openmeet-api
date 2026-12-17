@@ -22,7 +22,11 @@ import { CreateSeriesFromEventDto } from '../dto/create-series-from-event.dto';
 import { Repository } from 'typeorm';
 import { CreateEventDto } from '../../event/dto/create-event.dto';
 import { GroupMemberService } from '../../group-member/group-member.service';
-import { GroupPermission } from '../../core/constants/constant';
+import {
+  EventAttendeePermission,
+  GroupPermission,
+} from '../../core/constants/constant';
+import { EventAttendeesEntity } from '../../event-attendee/infrastructure/persistence/relational/entities/event-attendee.entity';
 
 @Injectable({ scope: Scope.REQUEST })
 export class EventSeriesService {
@@ -82,6 +86,90 @@ export class EventSeriesService {
 
     throw new ForbiddenException(
       `You do not have permission to ${action} this series`,
+    );
+  }
+
+  /**
+   * Authorize creating a series from an existing event.
+   *
+   * The caller needs the same right that editing the event requires: being the
+   * event owner, holding MANAGE_EVENT as an attendee, or holding MANAGE_EVENTS
+   * in the event's group. When the series is attached to a group, the caller
+   * also needs CREATE_EVENT or MANAGE_EVENTS in that group.
+   *
+   * Throws ForbiddenException (403) if the checks fail, before anything is
+   * written.
+   */
+  private async assertCanCreateSeries(
+    templateEvent: EventEntity,
+    userId: number,
+    groupId?: number,
+    tenantId?: string,
+  ): Promise<void> {
+    if (!(await this.canManageEvent(templateEvent, userId, tenantId))) {
+      throw new ForbiddenException(
+        'You do not have permission to create a series from this event',
+      );
+    }
+
+    if (groupId) {
+      const member = await this.groupMemberService.findGroupMemberByUserId(
+        groupId,
+        userId,
+      );
+      const groupPermissions = member?.groupRole?.groupPermissions || [];
+      if (
+        !groupPermissions.some(
+          (p) =>
+            p.name === GroupPermission.CreateEvent ||
+            p.name === GroupPermission.ManageEvents,
+        )
+      ) {
+        throw new ForbiddenException(
+          'You do not have permission to create a series in this group',
+        );
+      }
+    }
+  }
+
+  /**
+   * Same rule as the event "manage" permission check (PermissionsGuard,
+   * context 'event'): attendee permission, group MANAGE_EVENTS, or owner.
+   */
+  private async canManageEvent(
+    event: EventEntity,
+    userId: number,
+    tenantId?: string,
+  ): Promise<boolean> {
+    if (event.user && event.user.id === userId) {
+      return true;
+    }
+
+    if (event.group && event.group.id) {
+      const member = await this.groupMemberService.findGroupMemberByUserId(
+        event.group.id,
+        userId,
+      );
+      const groupPermissions = member?.groupRole?.groupPermissions || [];
+      if (
+        groupPermissions.some((p) => p.name === GroupPermission.ManageEvents)
+      ) {
+        return true;
+      }
+    }
+
+    const dataSource = await this.tenantConnectionService.getTenantConnection(
+      tenantId || this.request?.tenantId,
+    );
+    const attendee = await dataSource
+      .getRepository(EventAttendeesEntity)
+      .findOne({
+        where: { event: { id: event.id }, user: { id: userId } },
+        relations: ['role', 'role.permissions'],
+        order: { updatedAt: 'DESC' },
+      });
+    return (attendee?.role?.permissions || []).some(
+      (p) => p.name === EventAttendeePermission.ManageEvent,
     );
   }
 
@@ -365,6 +453,14 @@ export class EventSeriesService {
         `Event with slug ${templateEventSlug} not found`,
       );
     }
+
+    // Check permissions before anything is read back or written
+    await this.assertCanCreateSeries(
+      templateEvent,
+      userId,
+      options?.groupId,
+      tenantId,
+    );
 
     // IMPORTANT: Check if the template event is already associated with another series
     // If so, return that series instead of trying to create a new one

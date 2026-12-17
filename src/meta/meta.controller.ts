@@ -491,7 +491,8 @@ if (!/bot|crawl|spider/i.test(navigator.userAgent)) {
    * Handle event series meta tag requests
    * GET /event-series/:slug
    *
-   * Event series are always public (they don't have visibility settings)
+   * The series follows the visibility of its template event, as the event
+   * meta page does: private returns 404, unlisted is served but not indexed.
    */
   @Get('event-series/:slug')
   async getEventSeriesMeta(
@@ -507,13 +508,31 @@ if (!/bot|crawl|spider/i.test(navigator.userAgent)) {
         return;
       }
 
+      const templateEvent = series.templateEventSlug
+        ? await this.eventQueryService.findEventBySlug(series.templateEventSlug)
+        : null;
+
+      // Follow the template event's visibility, as the event meta page does
+      if (templateEvent?.visibility === EventVisibility.Private) {
+        this.logger.warn(
+          `Attempted to fetch meta for series of a private event: ${slug}`,
+        );
+        res.status(HttpStatus.NOT_FOUND).send('Event series not found');
+        return;
+      }
+
       const html = this.renderMetaHTML('event-series', series);
+
+      const robotsTag =
+        templateEvent?.visibility === EventVisibility.Unlisted
+          ? 'noindex, nofollow'
+          : 'index, follow';
 
       res.set({
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
         Vary: 'User-Agent',
-        'X-Robots-Tag': 'index, follow',
+        'X-Robots-Tag': robotsTag,
       });
 
       this.logger.debug(`Served meta HTML for event series: ${slug}`);
