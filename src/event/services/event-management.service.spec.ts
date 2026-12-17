@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { TenantConnectionService } from '../../tenant/tenant.service';
 import { CategoryService } from '../../category/category.service';
@@ -1376,13 +1377,87 @@ describe('EventManagementService', () => {
     });
   });
 
-  describe('Event Series Integration', () => {
-    beforeEach(() => {
+  describe('Event series', () => {
+    const seriesUnavailable = /event series are no longer available/i;
+
+    const plainEvent = {
+      ...findOneMockEventEntity,
+      id: 700,
+      slug: 'a-plain-event',
+      seriesSlug: null,
+      series: null,
+    } as unknown as EventEntity;
+
+    const seriesEvent = {
+      ...findOneMockEventEntity,
+      id: 800,
+      slug: 'an-occurrence',
+      seriesSlug: mockSeriesSlug,
+      series: { id: mockSeriesId, slug: mockSeriesSlug } as any,
+    } as unknown as EventEntity;
+
+    const baseCreateDto: CreateEventDto = {
+      name: 'An event',
+      description: 'An event description',
+      type: EventType.InPerson,
+      startDate: new Date('2099-10-01T12:00:00Z'),
+      endDate: new Date('2099-10-01T13:00:00Z'),
+      categories: [],
+      locationOnline: 'false',
+      maxAttendees: 100,
+      lat: 0,
+      lon: 0,
+      timeZone: 'UTC',
+    };
+
+    const recurrenceRule = {
+      frequency: RecurrenceFrequency.WEEKLY,
+      interval: 1,
+      count: 4,
+      byweekday: ['MO', 'WE'],
+    };
+
+    beforeEach(async () => {
+      await service['initializeRepository']();
+      mockRepository.findOne.mockReset();
+      mockRepository.save.mockClear();
+      mockRepository.update.mockReset();
       mockRepository.findAndCount.mockResolvedValue([
         [fullMockEvent1, fullMockEvent2],
         2,
       ]);
+      mockEventSeriesService.findBySlug.mockClear();
+      // Series service calls succeed, so a call that should not happen
+      // shows up as a resolved promise rather than an unrelated error.
+      mockEventSeriesService.create = jest.fn().mockResolvedValue({
+        id: 9,
+        slug: 'new-series',
+        templateEvent: seriesEvent,
+      });
+      mockEventSeriesService.update = jest.fn().mockResolvedValue({
+        id: mockSeriesId,
+        slug: mockSeriesSlug,
+        templateEvent: seriesEvent,
+      });
+      mockEventSeriesService.delete = jest.fn().mockResolvedValue(undefined);
+      mockEventSeriesService.createFromExistingEvent = jest
+        .fn()
+        .mockResolvedValue({
+          id: 9,
+          slug: 'new-series',
+          templateEventSlug: plainEvent.slug,
+        });
     });
+
+    function expectNoSeriesWork() {
+      expect(mockEventSeriesService.create).not.toHaveBeenCalled();
+      expect(mockEventSeriesService.update).not.toHaveBeenCalled();
+      expect(mockEventSeriesService.delete).not.toHaveBeenCalled();
+      expect(
+        mockEventSeriesService.createFromExistingEvent,
+      ).not.toHaveBeenCalled();
+      expect(mockRepository.update).not.toHaveBeenCalled();
+    }
 
     it('should find events by series slug (preferred method)', async () => {
       const seriesSlug = mockSeriesSlug;
@@ -1409,307 +1484,196 @@ describe('EventManagementService', () => {
       );
     });
 
-    it('should create an event occurence as part of a series using slug (preferred method)', async () => {
-      const createdEvent = {
-        ...findOneMockEventEntity,
-        id: 999,
-      } as EventEntity;
-      jest.spyOn(service, 'create').mockResolvedValue(createdEvent);
-
-      mockRepository.update.mockResolvedValue({ affected: 1 } as any);
-      mockRepository.findOne.mockResolvedValue(createdEvent);
-
-      const createDto: CreateEventDto = {
-        name: 'Test Series Event',
-        description: 'Test Description',
-        type: EventType.InPerson,
-        startDate: new Date('2023-10-01T12:00:00Z'),
-        endDate: new Date('2023-10-01T13:00:00Z'),
-        categories: [],
-        locationOnline: 'false',
-        maxAttendees: 100,
-        lat: 0,
-        lon: 0,
-        timeZone: 'UTC',
-      };
-
-      const result = await service.createSeriesOccurrence(
-        createDto,
-        mockUser.id,
-        mockSeriesSlug,
-        new Date('2023-10-01T12:00:00Z'),
-      );
-
-      expect(result).toBeDefined();
-      expect(result.id).toBe(createdEvent.id);
-      expect(result.series.id).toBe(mockSeriesId);
-      expect(result.seriesSlug).toBe(mockSeriesSlug);
-      expect(service.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: createDto.name,
-          seriesSlug: mockSeriesSlug,
-        }),
-        mockUser.id,
-        expect.anything(),
-      );
-      expect(mockRepository.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: createdEvent.id } }),
-      );
-    });
-
-    it('should create an event with recurrence rule and create a series', async () => {
-      // Mock for the created event
-      const eventWithoutSeries = {
-        ...findOneMockEventEntity,
-        id: 900,
-        seriesSlug: null,
-        series: null,
-      } as unknown as EventEntity;
-
-      // Mock for the event after series is created
-      const eventWithSeries = {
-        ...findOneMockEventEntity,
-        id: 900,
-        seriesSlug: mockSeriesSlug,
-        series: { id: mockSeriesId, slug: mockSeriesSlug } as any,
-      } as unknown as EventEntity;
-
-      // Mock series for the createRecurringEvent method
-      const mockSeries = {
-        id: mockSeriesId,
-        slug: mockSeriesSlug,
-        templateEvent: eventWithSeries,
-      };
-
-      // First create returns event without series
-      jest.spyOn(service, 'create').mockResolvedValueOnce(eventWithoutSeries);
-
-      // Mock the eventSeriesService.create to return a series with the template event
-      mockEventSeriesService.create = jest.fn().mockResolvedValue(mockSeries);
-
-      // Initial event creation data with recurrence rule
-      const createDto: CreateEventDto = {
-        name: 'Recurring Test Event',
-        description: 'Test Description for Recurring Event',
-        type: EventType.InPerson,
-        startDate: new Date('2023-10-01T12:00:00Z'),
-        endDate: new Date('2023-10-01T13:00:00Z'),
-        categories: [],
-        locationOnline: 'false',
-        maxAttendees: 100,
-        lat: 0,
-        lon: 0,
-        recurrenceRule: {
-          frequency: RecurrenceFrequency.WEEKLY,
-          interval: 1,
-          count: 5,
-          byweekday: ['MO', 'WE', 'FR'],
-        },
-        timeZone: 'UTC',
-      };
-
-      // Call the createRecurringEvent method
-      const result = await service.createRecurringEvent(createDto, mockUser.id);
-
-      // Verify the result
-      expect(result).toBeDefined();
-      expect(result.id).toBe(eventWithSeries.id);
-      expect(result.seriesSlug).toBe(mockSeriesSlug);
-
-      // Verify create was called with the initial event data
-      expect(service.create).toHaveBeenCalledWith(createDto, mockUser.id);
-
-      // Verify eventSeriesService.create was called with correct data
-      expect(mockEventSeriesService.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: createDto.name,
-          description: createDto.description,
-          recurrenceRule: createDto.recurrenceRule,
-          templateEventSlug: eventWithoutSeries.slug,
-        }),
-        mockUser.id,
-      );
-    });
-
-    it('should update an event to add recurrence rule and create a series', async () => {
-      // Setup an existing event with an existing series
-      const existingEvent = {
-        ...findOneMockEventEntity,
-        id: 800,
-        seriesSlug: 'existing-series',
-        series: { id: 999, slug: 'existing-series' } as any,
-      } as unknown as EventEntity;
-
-      // Mock for the event after updating with series
-      const updatedEventWithSeries = {
-        ...existingEvent,
-        name: 'Updated Recurring Event',
-        seriesSlug: 'existing-series',
-        series: { id: 999, slug: 'existing-series' } as any,
-      } as unknown as EventEntity;
-
-      // Mock series for the updateRecurringEvent method
-      const mockSeries = {
-        id: 999,
-        slug: 'existing-series',
-        templateEvent: updatedEventWithSeries,
-      };
-
-      // Initialize service.eventRepository
-      await service['initializeRepository']();
-
-      // Mock repository.findOne to return the existing event with series
-      mockRepository.findOne.mockResolvedValueOnce(existingEvent);
-
-      // Mock eventSeriesService.update to return a series with the updated event
-      mockEventSeriesService.update = jest.fn().mockResolvedValue(mockSeries);
-
-      // Update data with recurrence rule
-      const updateDto: UpdateEventDto = {
-        name: 'Updated Recurring Event',
-        recurrenceRule: {
-          frequency: RecurrenceFrequency.WEEKLY,
-          interval: 1,
-          count: 3,
-          byweekday: ['TU', 'TH'],
-        },
-        timeZone: 'Europe/London',
-      };
-
-      // Call the updateRecurringEvent method
-      const result = await service.updateRecurringEvent(
-        existingEvent.id,
-        updateDto,
-        mockUser.id,
-      );
-
-      // Verify the result
-      expect(result).toBeDefined();
-      expect(result.id).toBe(updatedEventWithSeries.id);
-      expect(result.name).toBe(updateDto.name);
-      expect(result.seriesSlug).toBe('existing-series');
-
-      // Verify repository.findOne was called with the event ID
-      expect(mockRepository.findOne).toHaveBeenCalledWith({
-        where: { id: existingEvent.id },
-        relations: ['series'],
+    describe('create', () => {
+      beforeEach(() => {
+        mockRepository.create.mockImplementation(
+          (data) => ({ ...data }) as EventEntity,
+        );
+        mockRepository.save.mockResolvedValue(plainEvent);
+        mockRepository.findOne.mockResolvedValue(plainEvent);
       });
 
-      // Verify eventSeriesService.update was called with correct data
-      expect(mockEventSeriesService.update).toHaveBeenCalledWith(
-        'existing-series',
-        expect.objectContaining({
-          name: updateDto.name,
-          recurrenceRule: updateDto.recurrenceRule,
-        }),
-        mockUser.id,
+      it.each([
+        ['recurrenceRule', { recurrenceRule }],
+        ['seriesSlug', { seriesSlug: mockSeriesSlug }],
+        ['recurrenceExceptions', { recurrenceExceptions: ['2099-10-08'] }],
+        ['recurrenceUntil', { recurrenceUntil: '2099-12-31T00:00:00Z' }],
+        ['recurrenceCount', { recurrenceCount: 5 }],
+      ])(
+        'should refuse to create an event with %s',
+        async (field, seriesFields) => {
+          const promise = service.create(
+            { ...baseCreateDto, ...seriesFields } as CreateEventDto,
+            mockUser.id,
+          );
+
+          await expect(promise).rejects.toBeInstanceOf(BadRequestException);
+          await expect(promise).rejects.toThrow(seriesUnavailable);
+          await expect(promise).rejects.toThrow(field);
+          expect(mockRepository.save).not.toHaveBeenCalled();
+          expect(mockEventSeriesService.findBySlug).not.toHaveBeenCalled();
+          expectNoSeriesWork();
+        },
       );
+
+      it('should create an event whose series fields are empty', async () => {
+        const event = await service.create(
+          {
+            ...baseCreateDto,
+            seriesSlug: undefined,
+            recurrenceExceptions: [],
+          },
+          mockUser.id,
+        );
+
+        expect(event).toBeDefined();
+        expect(mockRepository.save).toHaveBeenCalled();
+        expectNoSeriesWork();
+      });
+
+      it('should refuse to create an occurrence for a series', async () => {
+        const promise = service.createSeriesOccurrence(
+          baseCreateDto,
+          mockUser.id,
+          mockSeriesSlug,
+          new Date('2099-10-08T12:00:00Z'),
+        );
+
+        await expect(promise).rejects.toBeInstanceOf(BadRequestException);
+        await expect(promise).rejects.toThrow(seriesUnavailable);
+        expect(mockRepository.save).not.toHaveBeenCalled();
+        expectNoSeriesWork();
+      });
+
+      it('should refuse to create a recurring event', async () => {
+        const createSpy = jest.spyOn(service, 'create');
+
+        const promise = service.createRecurringEvent(
+          { ...baseCreateDto, recurrenceRule },
+          mockUser.id,
+        );
+
+        await expect(promise).rejects.toBeInstanceOf(BadRequestException);
+        await expect(promise).rejects.toThrow(seriesUnavailable);
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(mockRepository.save).not.toHaveBeenCalled();
+        expectNoSeriesWork();
+      });
     });
 
-    it('should update an event and add recurrence rule through the update method', async () => {
-      // Setup an existing event (no series yet)
-      const existingEvent = {
-        ...findOneMockEventEntity,
-        id: 700,
-        slug: 'event-to-make-recurring',
-        seriesSlug: null,
-        series: null,
-      } as unknown as EventEntity;
+    describe('update', () => {
+      it.each([
+        ['recurrenceRule', { recurrenceRule }],
+        ['seriesSlug', { seriesSlug: mockSeriesSlug }],
+        ['seriesId', { seriesId: mockSeriesId }],
+        ['isRecurring', { isRecurring: true }],
+        ['recurrenceExceptions', { recurrenceExceptions: ['2099-10-08'] }],
+        ['recurrenceUntil', { recurrenceUntil: '2099-12-31T00:00:00Z' }],
+        ['recurrenceCount', { recurrenceCount: 5 }],
+      ])('should refuse to give an event %s', async (field, seriesFields) => {
+        mockRepository.findOne.mockResolvedValue(plainEvent);
 
-      // Initialize repositories
-      await service['initializeRepository']();
+        const promise = service.update(plainEvent.slug, {
+          name: 'Renamed',
+          ...seriesFields,
+        } as UpdateEventDto);
 
-      // Create a mock series that would be created by EventSeriesService
-      const mockSeries = {
-        id: 555,
-        slug: 'new-series-slug',
-        templateEventSlug: existingEvent.slug,
-      } as EventSeriesEntity;
+        await expect(promise).rejects.toBeInstanceOf(BadRequestException);
+        await expect(promise).rejects.toThrow(seriesUnavailable);
+        await expect(promise).rejects.toThrow(field);
+        expect(mockRepository.save).not.toHaveBeenCalled();
+        expect(mockEventSeriesService.findBySlug).not.toHaveBeenCalled();
+        expectNoSeriesWork();
+      });
 
-      // Mock updated event with series info that should be returned after the update
-      const updatedEvent = {
-        ...existingEvent,
-        name: 'Now a Recurring Event',
-        seriesSlug: 'new-series-slug',
-        series: { id: 555, slug: 'new-series-slug' } as any,
-        recurrenceRule: {
-          frequency: RecurrenceFrequency.WEEKLY,
-          interval: 1,
-          count: 4,
+      it.each([
+        ['a recurrence rule', { recurrenceRule }],
+        ['another series', { seriesSlug: 'another-series' }],
+        ['no series', { seriesSlug: null }],
+        ['isRecurring false', { isRecurring: false }],
+      ])(
+        'should refuse to give an event in a series %s',
+        async (_label, seriesFields) => {
+          mockRepository.findOne.mockResolvedValue({
+            ...seriesEvent,
+          } as EventEntity);
+
+          const promise = service.update(seriesEvent.slug, {
+            name: 'Renamed',
+            ...seriesFields,
+          } as UpdateEventDto);
+
+          await expect(promise).rejects.toBeInstanceOf(BadRequestException);
+          await expect(promise).rejects.toThrow(seriesUnavailable);
+          expect(mockRepository.save).not.toHaveBeenCalled();
+          expectNoSeriesWork();
         },
-      } as unknown as EventEntity;
+      );
 
-      // Reset mocks
-      mockRepository.findOne.mockReset();
-      mockEventSeriesService.createFromExistingEvent = jest
-        .fn()
-        .mockResolvedValue(mockSeries);
+      it('should update only the event itself when it belongs to a series', async () => {
+        mockRepository.findOne.mockResolvedValue({
+          ...seriesEvent,
+        } as EventEntity);
 
-      // Mock multiple findOne calls for different stages of the update process
-      let findOneCallCount = 0;
-      mockRepository.findOne.mockImplementation((options: any) => {
-        const whereOptions = options.where || {};
-        const slugToFind =
-          typeof whereOptions === 'object' ? whereOptions.slug : null;
+        const result = await service.update(seriesEvent.slug, {
+          name: 'Renamed',
+          location: 'Another place',
+        });
 
-        // Track calls to return the right event at the right stage
-        if (slugToFind === 'event-to-make-recurring') {
-          findOneCallCount++;
-          // First call returns existing event (with user relation due to fix)
-          // Second and subsequent calls return the updated event (after series creation)
-          if (findOneCallCount === 1) {
-            return Promise.resolve(existingEvent);
-          }
-          return Promise.resolve(updatedEvent);
+        expect(result.name).toBe('Renamed');
+        expect(result.location).toBe('Another place');
+        expect(result.seriesSlug).toBe(mockSeriesSlug);
+        expect(mockRepository.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: seriesEvent.id,
+            name: 'Renamed',
+            location: 'Another place',
+          }),
+        );
+        // Only the one event was written.
+        for (const [saved] of mockRepository.save.mock.calls) {
+          expect((saved as EventEntity).id).toBe(seriesEvent.id);
         }
-        return Promise.resolve(null);
+        expect(
+          mockEventQueryService.findEventsBySeriesSlug,
+        ).not.toHaveBeenCalled();
+        expectNoSeriesWork();
       });
 
-      // Create the update DTO with recurrence rule
-      const updateDto: UpdateEventDto = {
-        name: 'Now a Recurring Event',
-        recurrenceRule: {
-          frequency: RecurrenceFrequency.WEEKLY,
-          interval: 1,
-          count: 4,
-          byweekday: ['MO', 'WE'],
-        },
-        timeZone: 'America/Chicago',
-        isRecurring: true, // Flag to indicate this should become a recurring event
-      };
+      it('should accept the series fields an event in a series already has', async () => {
+        mockRepository.findOne.mockResolvedValue({
+          ...seriesEvent,
+        } as EventEntity);
 
-      // Call the update method
-      const result = await service.update('event-to-make-recurring', updateDto);
+        const result = await service.update(seriesEvent.slug, {
+          name: 'Renamed',
+          seriesSlug: mockSeriesSlug,
+          isRecurring: true,
+          recurrenceExceptions: [],
+        });
 
-      // Verify the result
-      expect(result).toBeDefined();
-      expect(result.name).toBe('Now a Recurring Event');
-      expect(result.seriesSlug).toBe('new-series-slug');
+        expect(result.name).toBe('Renamed');
+        expect(result.seriesSlug).toBe(mockSeriesSlug);
+        expect(mockRepository.save).toHaveBeenCalled();
+        expectNoSeriesWork();
+      });
 
-      // Verify findOne was called with the correct slug
-      expect(mockRepository.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { slug: 'event-to-make-recurring' },
-        }),
-      );
+      it('should refuse to update a recurring event', async () => {
+        mockRepository.findOne.mockResolvedValue({
+          ...seriesEvent,
+        } as EventEntity);
 
-      // Verify the eventSeriesService.createFromExistingEvent was called
-      expect(
-        mockEventSeriesService.createFromExistingEvent,
-      ).toHaveBeenCalledWith(
-        'event-to-make-recurring',
-        expect.objectContaining({
-          frequency: RecurrenceFrequency.WEEKLY,
-          interval: 1,
-          count: 4,
-          byweekday: ['MO', 'WE'],
-        }),
-        expect.any(Number),
-        undefined,
-        undefined,
-        'America/Chicago',
-        expect.any(Object),
-      );
+        const promise = service.updateRecurringEvent(
+          seriesEvent.id,
+          { name: 'Renamed', recurrenceRule },
+          mockUser.id,
+        );
+
+        await expect(promise).rejects.toBeInstanceOf(BadRequestException);
+        await expect(promise).rejects.toThrow(seriesUnavailable);
+        expect(mockRepository.save).not.toHaveBeenCalled();
+        expectNoSeriesWork();
+      });
     });
   });
 

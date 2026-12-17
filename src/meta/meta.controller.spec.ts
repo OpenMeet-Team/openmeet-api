@@ -654,8 +654,18 @@ describe('MetaController', () => {
     });
   });
 
-  describe('Event Series Link Previews (Issue #442)', () => {
+  describe('Event Series Link Previews', () => {
     let mockResponse: any;
+
+    const mockSeries = {
+      slug: 'weekly-yoga',
+      name: 'Weekly Yoga Sessions',
+      description: 'Relaxing yoga every week',
+      recurrenceRule: { frequency: 'WEEKLY', byweekday: ['TU'] },
+      recurrenceDescription: 'Every Tuesday',
+      image: { path: 'tenant123/yoga.png' },
+      user: { firstName: 'Jane', lastName: 'Doe' },
+    };
 
     beforeEach(() => {
       mockResponse = {
@@ -663,100 +673,34 @@ describe('MetaController', () => {
         send: jest.fn().mockReturnThis(),
         set: jest.fn().mockReturnThis(),
       };
+      mockEventSeriesService.findBySlug.mockReset();
+      mockEventQueryService.findEventBySlug.mockReset();
     });
 
-    it('should serve meta tags for event series', async () => {
-      const mockSeries = {
-        slug: 'weekly-yoga',
-        name: 'Weekly Yoga Sessions',
-        description: 'Relaxing yoga every week',
-        recurrenceRule: { frequency: 'WEEKLY', byweekday: ['TU'] },
-        recurrenceDescription: 'Every Tuesday',
-        image: { path: 'tenant123/yoga.png' },
-        user: { firstName: 'Jane', lastName: 'Doe' },
-      };
-
+    it('should answer 404 for an event series page', async () => {
       mockEventSeriesService.findBySlug.mockResolvedValue(mockSeries);
 
       await controller.getEventSeriesMeta('weekly-yoga', mockResponse);
 
-      const sentHtml = mockResponse.send.mock.calls[0][0];
-      expect(sentHtml).toContain('Weekly Yoga Sessions');
-      expect(sentHtml).toContain('Relaxing yoga every week');
-      expect(mockResponse.status).not.toHaveBeenCalledWith(404);
-    });
-
-    it('should include recurrence pattern in og:description', async () => {
-      const mockSeries = {
-        slug: 'monthly-meetup',
-        name: 'Monthly Community Meetup',
-        description: 'Join us for networking and learning',
-        recurrenceRule: { frequency: 'MONTHLY', interval: 1 },
-        recurrenceDescription: 'Every month',
-      };
-
-      mockEventSeriesService.findBySlug.mockResolvedValue(mockSeries);
-
-      await controller.getEventSeriesMeta('monthly-meetup', mockResponse);
-
-      const sentHtml = mockResponse.send.mock.calls[0][0];
-      // og:description should include recurrence pattern
-      expect(sentHtml).toMatch(
-        /<meta property="og:description" content="[^"]*Every month/,
+      expect(mockResponse.status).toHaveBeenCalledWith(404);
+      expect(mockResponse.send).toHaveBeenCalledWith('Event series not found');
+      expect(mockResponse.send).not.toHaveBeenCalledWith(
+        expect.stringContaining('Weekly Yoga Sessions'),
       );
+      expect(mockResponse.set).not.toHaveBeenCalled();
     });
 
-    it('should return 500 for errors fetching event series', async () => {
+    it('should answer 404 without looking up the series', async () => {
       mockEventSeriesService.findBySlug.mockRejectedValue(
         new Error('Database connection failed'),
       );
 
-      await controller.getEventSeriesMeta('non-existent', mockResponse);
-
-      expect(mockResponse.status).toHaveBeenCalledWith(500);
-      expect(mockResponse.send).toHaveBeenCalledWith(
-        'Error fetching event series',
-      );
-    });
-
-    it('should use series image for og:image when available', async () => {
-      const mockSeries = {
-        slug: 'weekly-yoga',
-        name: 'Weekly Yoga Sessions',
-        description: 'Relaxing yoga',
-        recurrenceRule: { frequency: 'WEEKLY' },
-        recurrenceDescription: 'Every week',
-        image: { path: 'tenant123/series-image.png' },
-      };
-
-      mockEventSeriesService.findBySlug.mockResolvedValue(mockSeries);
-
       await controller.getEventSeriesMeta('weekly-yoga', mockResponse);
 
-      const sentHtml = mockResponse.send.mock.calls[0][0];
-      expect(sentHtml).toContain(
-        'https://ds1xtylbemsat.cloudfront.net/tenant123/series-image.png',
-      );
-    });
-
-    it('should use correct URL path for event-series', async () => {
-      const mockSeries = {
-        slug: 'weekly-yoga',
-        name: 'Weekly Yoga',
-        description: 'Yoga sessions',
-        recurrenceRule: { frequency: 'WEEKLY' },
-        recurrenceDescription: 'Every week',
-      };
-
-      mockEventSeriesService.findBySlug.mockResolvedValue(mockSeries);
-
-      await controller.getEventSeriesMeta('weekly-yoga', mockResponse);
-
-      const sentHtml = mockResponse.send.mock.calls[0][0];
-      // URL should be /event-series/slug, not /events/slug
-      expect(sentHtml).toContain(
-        'https://platform.openmeet.net/event-series/weekly-yoga',
-      );
+      expect(mockResponse.status).toHaveBeenCalledWith(404);
+      expect(mockResponse.status).not.toHaveBeenCalledWith(500);
+      expect(mockEventSeriesService.findBySlug).not.toHaveBeenCalled();
+      expect(mockEventQueryService.findEventBySlug).not.toHaveBeenCalled();
     });
   });
 
@@ -1022,7 +966,7 @@ describe('MetaController', () => {
       expect(html).not.toContain(`c'&d`);
     });
 
-    it('should serve a stored series slug with special characters encoded', async () => {
+    it('should answer 404 for a series slug with special characters, without repeating it', async () => {
       const mockResponse = {
         status: jest.fn().mockReturnThis(),
         send: jest.fn().mockReturnThis(),
@@ -1032,11 +976,11 @@ describe('MetaController', () => {
 
       await controller.getEventSeriesMeta(SPECIAL, mockResponse as any);
 
-      const sentHtml = mockResponse.send.mock.calls[0][0];
-      expect(sentHtml).toContain(
-        `<meta property="og:url" content="${DOMAIN}/event-series/${SEGMENT_ENCODED_IN_ATTR}" />`,
-      );
-      expect(sentHtml).not.toContain('a<b>');
+      expect(mockResponse.status).toHaveBeenCalledWith(404);
+      expect(mockResponse.send).toHaveBeenCalledWith('Event series not found');
+      for (const [sent] of mockResponse.send.mock.calls) {
+        expect(sent).not.toContain('a<b>');
+      }
     });
   });
 });

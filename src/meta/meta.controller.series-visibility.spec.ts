@@ -8,11 +8,11 @@ import { EventSeriesService } from '../event-series/services/event-series.servic
 import { EventVisibility } from '../core/constants/constant';
 
 /**
- * The series meta page follows the visibility of the series' template event,
- * the same way the event meta page treats the event itself: private is not
- * served (404), unlisted is served but not indexed, public is served.
+ * Event series are no longer available, so the series meta page is not served
+ * for any series, whatever the visibility of its template event. The event
+ * meta pages are unchanged.
  */
-describe('MetaController — event series visibility', () => {
+describe('MetaController — event series page', () => {
   let controller: MetaController;
   let mockResponse: any;
 
@@ -61,55 +61,32 @@ describe('MetaController — event series visibility', () => {
     mockEventSeriesService.findBySlug.mockResolvedValue(series);
   });
 
-  it('should not serve a series whose template event is private', async () => {
-    mockEventQueryService.findEventBySlug.mockResolvedValue({
-      slug: 'the-event',
-      visibility: EventVisibility.Private,
-    });
+  it.each([
+    ['private', EventVisibility.Private],
+    ['public', EventVisibility.Public],
+    ['unlisted', EventVisibility.Unlisted],
+  ])(
+    'should not serve a series whose template event is %s',
+    async (_label, visibility) => {
+      mockEventQueryService.findEventBySlug.mockResolvedValue({
+        slug: 'the-event',
+        visibility,
+      });
 
-    await controller.getEventSeriesMeta('the-series', mockResponse);
+      await controller.getEventSeriesMeta('the-series', mockResponse);
 
-    expect(mockEventQueryService.findEventBySlug).toHaveBeenCalledWith(
-      'the-event',
-    );
-    expect(mockResponse.status).toHaveBeenCalledWith(404);
-    expect(mockResponse.send).toHaveBeenCalledWith('Event series not found');
-    expect(mockResponse.send).not.toHaveBeenCalledWith(
-      expect.stringContaining('The Series Name'),
-    );
-  });
+      expect(mockResponse.status).toHaveBeenCalledWith(404);
+      expect(mockResponse.send).toHaveBeenCalledWith('Event series not found');
+      expect(mockResponse.send).not.toHaveBeenCalledWith(
+        expect.stringContaining('The Series Name'),
+      );
+      expect(mockResponse.set).not.toHaveBeenCalled();
+      expect(mockEventSeriesService.findBySlug).not.toHaveBeenCalled();
+      expect(mockEventQueryService.findEventBySlug).not.toHaveBeenCalled();
+    },
+  );
 
-  it('should serve a series whose template event is public, for indexing', async () => {
-    mockEventQueryService.findEventBySlug.mockResolvedValue({
-      slug: 'the-event',
-      visibility: EventVisibility.Public,
-    });
-
-    await controller.getEventSeriesMeta('the-series', mockResponse);
-
-    expect(mockResponse.status).not.toHaveBeenCalledWith(404);
-    expect(mockResponse.send.mock.calls[0][0]).toContain('The Series Name');
-    expect(mockResponse.set).toHaveBeenCalledWith(
-      expect.objectContaining({ 'X-Robots-Tag': 'index, follow' }),
-    );
-  });
-
-  it('should serve a series whose template event is unlisted, but not for indexing', async () => {
-    mockEventQueryService.findEventBySlug.mockResolvedValue({
-      slug: 'the-event',
-      visibility: EventVisibility.Unlisted,
-    });
-
-    await controller.getEventSeriesMeta('the-series', mockResponse);
-
-    expect(mockResponse.status).not.toHaveBeenCalledWith(404);
-    expect(mockResponse.send.mock.calls[0][0]).toContain('The Series Name');
-    expect(mockResponse.set).toHaveBeenCalledWith(
-      expect.objectContaining({ 'X-Robots-Tag': 'noindex, nofollow' }),
-    );
-  });
-
-  it('should still serve a series that has no template event on record', async () => {
+  it('should not serve a series that has no template event on record', async () => {
     mockEventSeriesService.findBySlug.mockResolvedValue({
       ...series,
       templateEventSlug: null,
@@ -117,7 +94,8 @@ describe('MetaController — event series visibility', () => {
 
     await controller.getEventSeriesMeta('the-series', mockResponse);
 
-    expect(mockEventQueryService.findEventBySlug).not.toHaveBeenCalled();
-    expect(mockResponse.send.mock.calls[0][0]).toContain('The Series Name');
+    expect(mockResponse.status).toHaveBeenCalledWith(404);
+    expect(mockResponse.send).toHaveBeenCalledWith('Event series not found');
+    expect(mockEventSeriesService.findBySlug).not.toHaveBeenCalled();
   });
 });
