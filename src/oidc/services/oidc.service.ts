@@ -7,7 +7,6 @@ import { TenantConnectionService } from '../../tenant/tenant.service';
 import { fetchTenants } from '../../utils/tenant-config';
 import { UserEntity } from '../../user/infrastructure/persistence/relational/entities/user.entity';
 import { SessionService } from '../../session/session.service';
-import { SessionEntity } from '../../session/infrastructure/persistence/relational/entities/session.entity';
 import { GlobalMatrixValidationService } from '../../matrix/services/global-matrix-validation.service';
 import { ElastiCacheService } from '../../elasticache/elasticache.service';
 import * as crypto from 'crypto';
@@ -176,106 +175,6 @@ export class OidcService {
         },
       ],
     };
-  }
-
-  /**
-   * Get user information from session ID for OIDC authentication
-   */
-  @Trace('oidc.getUserFromSession')
-  async getUserFromSession(
-    sessionId: string | number,
-    tenantId?: string,
-  ): Promise<{ id: number; tenantId: string } | null> {
-    try {
-      // If tenant ID provided, check that specific tenant
-      if (tenantId) {
-        const dataSource =
-          await this.tenantConnectionService.getTenantConnection(tenantId);
-        const sessionRepository = dataSource.getRepository(SessionEntity);
-
-        // Use secureId for lookup (string) or fall back to numeric id for backwards compatibility
-        const whereClause =
-          typeof sessionId === 'string' && sessionId.includes('-')
-            ? { secureId: sessionId }
-            : { id: Number(sessionId) };
-
-        const session = await sessionRepository.findOne({
-          where: whereClause,
-          relations: ['user'],
-        });
-
-        if (session && session.user && !session.deletedAt) {
-          // Validate session freshness (max 24 hours for OIDC sessions)
-          const sessionAge = Date.now() - session.createdAt.getTime();
-          const maxSessionAge = 24 * 60 * 60 * 1000; // 24 hours
-
-          if (sessionAge > maxSessionAge) {
-            this.logger.warn(
-              `OIDC session ${sessionId} expired (age: ${Math.round(sessionAge / 1000 / 60)} minutes) - marking as deleted`,
-            );
-            // Mark the expired session as deleted to prevent future lookups
-            session.deletedAt = new Date();
-            await sessionRepository.save(session);
-            return null;
-          }
-
-          return {
-            id: session.user.id,
-            tenantId: tenantId,
-          };
-        }
-      }
-
-      // If no tenant ID provided, try to find the session across tenants
-      const tenants = await fetchTenants();
-      for (const tenant of tenants) {
-        try {
-          const dataSource =
-            await this.tenantConnectionService.getTenantConnection(tenant.id);
-          const sessionRepository = dataSource.getRepository(SessionEntity);
-
-          // Use secureId for lookup (string) or fall back to numeric id for backwards compatibility
-          const whereClause =
-            typeof sessionId === 'string' && sessionId.includes('-')
-              ? { secureId: sessionId }
-              : { id: Number(sessionId) };
-
-          const session = await sessionRepository.findOne({
-            where: whereClause,
-            relations: ['user'],
-          });
-
-          if (session && session.user && !session.deletedAt) {
-            // Validate session freshness (max 24 hours for OIDC sessions)
-            const sessionAge = Date.now() - session.createdAt.getTime();
-            const maxSessionAge = 24 * 60 * 60 * 1000; // 24 hours
-
-            if (sessionAge > maxSessionAge) {
-              this.logger.warn(
-                `OIDC session ${sessionId} expired (age: ${Math.round(sessionAge / 1000 / 60)} minutes) - marking as deleted`,
-              );
-              // Mark the expired session as deleted to prevent future lookups
-              session.deletedAt = new Date();
-              await sessionRepository.save(session);
-              continue;
-            }
-
-            return {
-              id: session.user.id,
-              tenantId: tenant.id,
-            };
-          }
-        } catch {
-          // Session not found in this tenant, continue to next
-          continue;
-        }
-      }
-
-      return null;
-    } catch (error) {
-      this.logger.error('Failed to get user from session:', error);
-      return null;
-    }
   }
 
   /**

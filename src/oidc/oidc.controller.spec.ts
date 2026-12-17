@@ -41,7 +41,6 @@ describe('OidcController', () => {
       handleAuthorization: jest.fn(),
       exchangeCodeForTokens: jest.fn(),
       getUserInfo: jest.fn(),
-      getUserFromSession: jest.fn().mockResolvedValue(null),
       findUserByEmailAcrossTenants: jest.fn().mockResolvedValue(null),
     } as any;
 

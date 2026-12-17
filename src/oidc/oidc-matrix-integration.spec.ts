@@ -26,7 +26,6 @@ describe('OIDC Matrix Integration (E2E)', () => {
       handleAuthorization: jest.fn(),
       exchangeCodeForTokens: jest.fn(),
       getUserInfo: jest.fn(),
-      getUserFromSession: jest.fn().mockResolvedValue(null),
       findUserByEmailAcrossTenants: jest.fn().mockResolvedValue(null),
     } as any;
 
