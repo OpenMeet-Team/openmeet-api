@@ -57,6 +57,8 @@ describe('TenantGuard', () => {
         { id: '', name: 'Public' },
         { id: 'valid-tenant', name: 'Valid' },
         { id: 'query-tenant', name: 'Query' },
+        { id: 'tenantA', name: 'A' },
+        { id: 'tenantB', name: 'B' },
       ]),
     ).toString('base64');
 
@@ -166,6 +168,166 @@ describe('TenantGuard', () => {
       expect(() => guard.canActivate(context)).toThrow(
         new UnauthorizedException('Tenant ID is required'),
       );
+    });
+  });
+
+  describe('canActivate with SINGLE_TENANT_ID unset', () => {
+    const saved = process.env.SINGLE_TENANT_ID;
+    beforeEach(() => delete process.env.SINGLE_TENANT_ID);
+    afterAll(() => {
+      if (saved === undefined) delete process.env.SINGLE_TENANT_ID;
+      else process.env.SINGLE_TENANT_ID = saved;
+    });
+
+    it('should let any configured tenant through by header or query', () => {
+      for (const request of [
+        { headers: { 'x-tenant-id': 'tenantA' } },
+        { headers: {}, query: { tenantId: 'tenantA' } },
+        { headers: { 'x-tenant-id': 'tenantB' }, query: { tenantId: 'x' } },
+      ]) {
+        expect(guard.canActivate(mockExecutionContext(request))).toBe(true);
+      }
+    });
+
+    it('should let any tenant in the path through on tenant-public routes', () => {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(true);
+      const context = mockExecutionContext({
+        headers: {},
+        params: { tenantId: 'tenantA' },
+      });
+      expect(guard.canActivate(context)).toBe(true);
+    });
+  });
+
+  describe('canActivate with SINGLE_TENANT_ID set', () => {
+    const saved = process.env.SINGLE_TENANT_ID;
+    const refused = new UnauthorizedException('Tenant ID is required');
+
+    beforeEach(() => {
+      process.env.SINGLE_TENANT_ID = 'tenantB';
+    });
+    afterAll(() => {
+      if (saved === undefined) delete process.env.SINGLE_TENANT_ID;
+      else process.env.SINGLE_TENANT_ID = saved;
+    });
+
+    it('should let the configured tenant through by header', () => {
+      const context = mockExecutionContext({
+        headers: { 'x-tenant-id': 'tenantB' },
+      });
+      expect(guard.canActivate(context)).toBe(true);
+    });
+
+    it('should let the configured tenant through by query', () => {
+      const context = mockExecutionContext({
+        headers: {},
+        query: { tenantId: 'tenantB' },
+      });
+      expect(guard.canActivate(context)).toBe(true);
+    });
+
+    it('should refuse another tenant named by header', () => {
+      const context = mockExecutionContext({
+        headers: { 'x-tenant-id': 'tenantA' },
+      });
+      expect(() => guard.canActivate(context)).toThrow(refused);
+    });
+
+    it('should refuse another tenant named by query', () => {
+      const context = mockExecutionContext({
+        headers: {},
+        query: { tenantId: 'tenantA' },
+      });
+      expect(() => guard.canActivate(context)).toThrow(refused);
+    });
+
+    it('should refuse another tenant in the query even when the header is the configured one', () => {
+      const context = mockExecutionContext({
+        headers: { 'x-tenant-id': 'tenantB' },
+        query: { tenantId: 'tenantA' },
+      });
+      expect(() => guard.canActivate(context)).toThrow(refused);
+    });
+
+    it('should refuse a padded or listed form of the configured tenant', () => {
+      for (const headers of [
+        { 'x-tenant-id': ' tenantB' },
+        { 'x-tenant-id': 'tenantB, tenantA' },
+      ]) {
+        expect(() =>
+          guard.canActivate(mockExecutionContext({ headers })),
+        ).toThrow(refused);
+      }
+      expect(() =>
+        guard.canActivate(
+          mockExecutionContext({
+            headers: {},
+            query: { tenantId: ['tenantB', 'tenantA'] },
+          }),
+        ),
+      ).toThrow(refused);
+    });
+
+    it('should refuse a tenant that is not configured at all, the same way', () => {
+      const context = mockExecutionContext({
+        headers: { 'x-tenant-id': 'no-such-tenant' },
+      });
+      expect(() => guard.canActivate(context)).toThrow(refused);
+    });
+
+    it('should still refuse a missing tenant as before', () => {
+      expect(() =>
+        guard.canActivate(mockExecutionContext({ headers: {} })),
+      ).toThrow(new UnauthorizedException('Tenant ID is required'));
+      expect(() =>
+        guard.canActivate(
+          mockExecutionContext({ headers: { 'x-tenant-id': '' } }),
+        ),
+      ).toThrow(new UnauthorizedException('Tenant ID is required'));
+    });
+
+    describe('on tenant-public routes', () => {
+      beforeEach(() => {
+        jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(true);
+      });
+
+      it('should let a request that names no tenant through, as before', () => {
+        expect(guard.canActivate(mockExecutionContext({ headers: {} }))).toBe(
+          true,
+        );
+      });
+
+      it('should let the configured tenant through in the path', () => {
+        const context = mockExecutionContext({
+          headers: {},
+          params: { tenantId: 'tenantB' },
+        });
+        expect(guard.canActivate(context)).toBe(true);
+      });
+
+      it('should refuse another tenant in the path (OAuth callback, client metadata)', () => {
+        const context = mockExecutionContext({
+          headers: {},
+          params: { tenantId: 'tenantA' },
+        });
+        expect(() => guard.canActivate(context)).toThrow(refused);
+      });
+
+      it('should refuse another tenant in the query or header', () => {
+        expect(() =>
+          guard.canActivate(
+            mockExecutionContext({
+              headers: {},
+              query: { tenantId: 'tenantA' },
+            }),
+          ),
+        ).toThrow(refused);
+        expect(() =>
+          guard.canActivate(
+            mockExecutionContext({ headers: { 'x-tenant-id': 'tenantA' } }),
+          ),
+        ).toThrow(refused);
+      });
     });
   });
 });
