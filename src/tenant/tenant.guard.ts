@@ -8,6 +8,7 @@ import { Reflector } from '@nestjs/core';
 import { Request } from 'express';
 import { IS_TENANT_PUBLIC_KEY } from '../core/constants/constant';
 import { tenantStorage } from '../tracing/tenant-span-processor';
+import { isConfiguredTenantId } from '../utils/tenant-config';
 
 @Injectable()
 export class TenantGuard implements CanActivate {
@@ -35,7 +36,8 @@ export class TenantGuard implements CanActivate {
       request.headers['x-tenant-id'] || request.query?.tenantId || '',
     ).trim();
 
-    if (!tenantId) {
+    // An unknown tenant is refused like a missing one.
+    if (!tenantId || !isConfiguredTenantId(tenantId)) {
       throw new UnauthorizedException('Tenant ID is required');
     }
 

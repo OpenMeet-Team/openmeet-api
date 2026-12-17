@@ -44,7 +44,22 @@ describe('TenantGuard', () => {
     } as ExecutionContext;
   };
 
+  const savedTenants = process.env.TENANTS_B64;
+  afterAll(() => {
+    if (savedTenants === undefined) delete process.env.TENANTS_B64;
+    else process.env.TENANTS_B64 = savedTenants;
+  });
+
   beforeEach(async () => {
+    // The tenants these tests name are configured; others are not.
+    process.env.TENANTS_B64 = Buffer.from(
+      JSON.stringify([
+        { id: '', name: 'Public' },
+        { id: 'valid-tenant', name: 'Valid' },
+        { id: 'query-tenant', name: 'Query' },
+      ]),
+    ).toString('base64');
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TenantGuard,
@@ -120,6 +135,37 @@ describe('TenantGuard', () => {
 
       const result = guard.canActivate(context);
       expect(result).toBe(true);
+    });
+
+    it('should refuse a tenant that is not configured, as if it were missing', () => {
+      const context = mockExecutionContext({
+        headers: { 'x-tenant-id': 'probe123' },
+      });
+
+      expect(() => guard.canActivate(context)).toThrow(
+        new UnauthorizedException('Tenant ID is required'),
+      );
+    });
+
+    it('should refuse a tenant id with characters a tenant id cannot have', () => {
+      const context = mockExecutionContext({
+        headers: { 'x-tenant-id': 'a"b' },
+      });
+
+      expect(() => guard.canActivate(context)).toThrow(
+        new UnauthorizedException('Tenant ID is required'),
+      );
+    });
+
+    it('should refuse an unknown tenant given in the query', () => {
+      const context = mockExecutionContext({
+        headers: {},
+        query: { tenantId: 'probe123' },
+      });
+
+      expect(() => guard.canActivate(context)).toThrow(
+        new UnauthorizedException('Tenant ID is required'),
+      );
     });
   });
 });
