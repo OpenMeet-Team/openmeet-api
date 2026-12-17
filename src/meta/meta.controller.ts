@@ -90,6 +90,35 @@ export class MetaController {
   }
 
   /**
+   * Percent-encode a value for use as one URL path segment.
+   */
+  private encodePathSegment(value: unknown): string {
+    return encodeURIComponent(String(value ?? ''));
+  }
+
+  /**
+   * Percent-encode each segment of a path, keeping the "/" separators.
+   */
+  private encodePath(path: string): string {
+    return path
+      .split('/')
+      .map((segment) => this.encodePathSegment(segment))
+      .join('/');
+  }
+
+  /**
+   * Write a value as a JavaScript string literal for use inside a script
+   * element. "<" is written as \u003c, and the line and paragraph separators
+   * U+2028 and U+2029 as \u2028 and \u2029.
+   */
+  private toScriptString(value: string): string {
+    return JSON.stringify(value)
+      .replace(/</g, '\\u003c')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  }
+
+  /**
    * Format event date/time for og:description
    * Returns format like "Sat, Jan 4 at 7:00 PM EST"
    * Uses the event's timezone if provided, otherwise defaults to UTC
@@ -211,14 +240,14 @@ export class MetaController {
 
       if (fileDriver === 'cloudfront' && cloudfrontDomain) {
         // CloudFront: construct full URL with distribution domain
-        image = `https://${cloudfrontDomain}/${imagePath}`;
+        image = `https://${cloudfrontDomain}/${this.encodePath(imagePath)}`;
       } else {
         // Fallback: use backend domain (for local or S3 presigned)
         const backendDomain = this.configService.get<string>(
           'app.backendDomain',
           { infer: true },
         );
-        image = `${backendDomain}${imagePath}`;
+        image = `${backendDomain}${this.encodePath(imagePath)}`;
       }
     } else {
       // No image: use default
@@ -227,7 +256,15 @@ export class MetaController {
 
     // Construct URL path - handle event-series special case (no 's' suffix)
     const urlPath = type === 'event-series' ? 'event-series' : `${type}s`;
-    const url = `${frontendDomain}/${urlPath}/${data.slug}`;
+    const url = `${frontendDomain}/${urlPath}/${this.encodePathSegment(data.slug)}`;
+
+    // The same values, encoded for the places they are written
+    const imageAttr = this.escapeHtml(image);
+    const urlAttr = this.escapeHtml(url);
+    const frontendDomainAttr = this.escapeHtml(frontendDomain);
+    const groupSlug = data.group?.slug
+      ? this.encodePathSegment(data.group.slug)
+      : '';
 
     // LinkedIn and additional metadata
     let additionalMeta = '';
@@ -297,8 +334,8 @@ export class MetaController {
 <!-- Open Graph -->
 <meta property="og:title" content="${title}" />
 <meta property="og:description" content="${metaDescription}" />
-<meta property="og:image" content="${image}" />
-<meta property="og:url" content="${url}" />
+<meta property="og:image" content="${imageAttr}" />
+<meta property="og:url" content="${urlAttr}" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="OpenMeet" />
 <meta property="og:locale" content="en_US" />
@@ -307,11 +344,11 @@ export class MetaController {
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="${title}" />
 <meta name="twitter:description" content="${metaDescription}" />
-<meta name="twitter:image" content="${image}" />
+<meta name="twitter:image" content="${imageAttr}" />
 
 <!-- Standard SEO -->
 <meta name="description" content="${metaDescription}" />
-<link rel="canonical" href="${url}" />
+<link rel="canonical" href="${urlAttr}" />
 
 <!-- Event-specific metadata -->
 ${additionalMeta}
@@ -319,10 +356,10 @@ ${additionalMeta}
 <!-- Smart Redirect for humans who land here -->
 <script>
 if (!/bot|crawl|spider/i.test(navigator.userAgent)) {
-  location.replace("${url}");
+  location.replace(${this.toScriptString(url)});
 }
 </script>
-<noscript><meta http-equiv="refresh" content="0;url=${url}"></noscript>
+<noscript><meta http-equiv="refresh" content="0;url=${urlAttr}"></noscript>
 </head>
 <body>
   <h1>${title}</h1>
@@ -332,10 +369,10 @@ if (!/bot|crawl|spider/i.test(navigator.userAgent)) {
   <nav>
     <p><strong>Explore More:</strong></p>
     <ul>
-      <li><a href="${frontendDomain}/">OpenMeet Home</a></li>
-      <li><a href="${frontendDomain}/events">Browse Events</a></li>
-      <li><a href="${frontendDomain}/groups">Browse Groups</a></li>
-      ${data.group?.slug ? `<li><a href="${frontendDomain}/groups/${data.group.slug}">View Organizing Group: ${this.escapeHtml(data.group.name)}</a></li>` : ''}
+      <li><a href="${frontendDomainAttr}/">OpenMeet Home</a></li>
+      <li><a href="${frontendDomainAttr}/events">Browse Events</a></li>
+      <li><a href="${frontendDomainAttr}/groups">Browse Groups</a></li>
+      ${data.group?.slug ? `<li><a href="${frontendDomainAttr}/groups/${this.escapeHtml(groupSlug)}">View Organizing Group: ${this.escapeHtml(data.group.name)}</a></li>` : ''}
     </ul>
   </nav>
 </body>

@@ -4,10 +4,15 @@ import {
   IsObject,
   ValidateNested,
   IsNumber,
+  Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { RecurrenceRuleDto } from '../../event/dto/create-event.dto';
+import {
+  SLUG_REGEX,
+  SLUG_VALIDATION_MESSAGE,
+} from '../../core/constants/constant';
 
 export class CreateEventSeriesDto {
   @IsString()
@@ -19,9 +24,12 @@ export class CreateEventSeriesDto {
 
   @IsString()
   @IsOptional()
+  @Matches(SLUG_REGEX, {
+    message: SLUG_VALIDATION_MESSAGE,
+  })
   @ApiProperty({
     description:
-      'The slug for the event series (auto-generated if not provided)',
+      'The slug for the event series (auto-generated if not provided). Must be 3-100 characters, start with alphanumeric, and can contain hyphens or underscores.',
     example: 'waterfront-wednesdays',
     required: false,
   })
