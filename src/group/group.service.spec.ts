@@ -223,6 +223,14 @@ describe('GroupService', () => {
   });
 
   describe('showAll', () => {
+    // The member-count sort names its tables by the connection's schema.
+    beforeEach(() => {
+      (mockRepository as any).metadata = { schema: 'tenant_tenantA' };
+    });
+    afterEach(() => {
+      delete (mockRepository as any).metadata;
+    });
+
     // Helper: build a chainable mock query builder with all methods showAll uses
     function createMockQueryBuilder() {
       const qb: Record<string, jest.Mock> = {};
@@ -327,6 +335,26 @@ describe('GroupService', () => {
           page: 1,
         }),
       );
+    });
+
+    it('should take the schema of the member-count sort from the connection, not the request', async () => {
+      const qb = createMockQueryBuilder();
+      jest
+        .spyOn(service['groupRepository'], 'createQueryBuilder')
+        .mockReturnValue(qb as any);
+      service['request'].tenantId = 'tenantB';
+
+      await service.showAll(mockPagination, {
+        ...mockGroupsQuery,
+        sort: 'members',
+      });
+
+      const [memberCountOrder] = Object.keys(
+        (qb as any).expressionMap.orderBys,
+      );
+      expect(memberCountOrder).toContain('"tenant_tenantA"."groupMembers"');
+      expect(memberCountOrder).toContain('"tenant_tenantA"."groupRoles"');
+      expect(memberCountOrder).not.toContain('tenantB');
     });
 
     it('should sort by name ASC when sort=name', async () => {

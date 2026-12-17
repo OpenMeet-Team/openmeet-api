@@ -462,7 +462,8 @@ export class GroupService {
 
     const total = await idQuery.getCount();
 
-    const schema = `tenant_${this.request.tenantId}`;
+    // The schema of the tenant connection these repositories came from.
+    const schema = this.groupMembersRepository.metadata.schema;
     const memberCountExpr = `(SELECT COUNT(gm2.id) FROM "${schema}"."groupMembers" gm2 INNER JOIN "${schema}"."groupRoles" gr2 ON gm2."groupRoleId" = gr2.id WHERE gm2."groupId" = "group".id AND gr2.name != '${GroupRole.Guest}')`;
     idQuery.expressionMap.orderBys = {
       [memberCountExpr]: 'DESC',
