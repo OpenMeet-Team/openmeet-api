@@ -1,7 +1,16 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  OnModuleInit,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { AppDataSource } from '../database/data-source';
-import { getTenantConfig, fetchTenants } from '../utils/tenant-config';
+import {
+  getTenantConfig,
+  fetchTenants,
+  isConfiguredTenantId,
+  isWellFormedTenantId,
+} from '../utils/tenant-config';
 import { TenantConfig } from '../core/constants/constant';
 import { trace } from '@opentelemetry/api';
 import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
@@ -18,6 +27,12 @@ export class TenantConnectionService implements OnModuleInit {
       { kind: SpanKind.CLIENT },
       async (span) => {
         try {
+          // Refuse an unknown or malformed tenant before opening a
+          // connection. The empty id (the public schema) is allowed, as before.
+          if (tenantId && !isConfiguredTenantId(tenantId)) {
+            throw new UnauthorizedException('Tenant ID is required');
+          }
+
           span.setAttribute('tenantId', tenantId);
           span.setAttribute('cache.lookup', true);
 
@@ -64,6 +79,9 @@ export class TenantConnectionService implements OnModuleInit {
   }
 
   async removeTenantSchema(tenantId: string): Promise<void> {
+    if (!isWellFormedTenantId(tenantId)) {
+      throw new UnauthorizedException('Tenant ID is required');
+    }
     const dataSource = AppDataSource(tenantId);
     if (dataSource.isInitialized) {
       const schemaName = `tenant_${tenantId}`;
