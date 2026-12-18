@@ -102,7 +102,7 @@ export class EmailVerificationCodeService {
     // Validate code format (must match configured length)
     const codeRegex = new RegExp(`^\\d{${this.codeLength}}$`);
     if (!codeRegex.test(code)) {
-      this.logger.debug(`Invalid email verification code format: ${code}`);
+      this.logger.debug('Invalid email verification code format');
       return null;
     }
 
