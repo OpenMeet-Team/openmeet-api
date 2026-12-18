@@ -137,7 +137,8 @@ export class MultiLayerThrottlerGuard extends ThrottlerGuard {
 
       if (email) {
         const allowed = await this.checkRateLimit(
-          `email:${email.toLowerCase()}`,
+          'email',
+          email.toLowerCase(),
           config.email.limit,
           config.email.ttl,
         );
@@ -156,7 +157,8 @@ export class MultiLayerThrottlerGuard extends ThrottlerGuard {
 
       if (resourceValue) {
         const allowed = await this.checkRateLimit(
-          `${config.resource.keyPrefix}:${resourceValue}`,
+          config.resource.keyPrefix,
+          resourceValue,
           config.resource.limit,
           config.resource.ttl,
         );
@@ -177,9 +179,9 @@ export class MultiLayerThrottlerGuard extends ThrottlerGuard {
 
       if (values.length === config.composite.fields.length) {
         // All required fields are present
-        const compositeKey = `${config.composite.keyPrefix}:${values.join(':')}`;
         const allowed = await this.checkRateLimit(
-          compositeKey,
+          config.composite.keyPrefix,
+          values.join(':'),
           config.composite.limit,
           config.composite.ttl,
         );
@@ -197,17 +199,20 @@ export class MultiLayerThrottlerGuard extends ThrottlerGuard {
 
   /**
    * Check rate limit for a given key
-   * @param key - Redis key (without 'ratelimit:' prefix)
+   * @param kind - What is counted (e.g. 'email'); the key is ratelimit:<kind>:<value>
+   * @param value - Whose count it is. Never logged: it can hold an address or a code
    * @param limit - Maximum number of requests allowed
    * @param ttl - Time window in seconds
    * @returns true if within limit, false if exceeded
    */
   private async checkRateLimit(
-    key: string,
+    kind: string,
+    value: string,
     limit: number,
     ttl: number,
   ): Promise<boolean> {
-    const fullKey = `ratelimit:${key}`;
+    const fullKey = `ratelimit:${kind}:${value}`;
+    const label = `ratelimit:${kind}`;
 
     try {
       const redis = this.cacheService.getRedis();
@@ -215,7 +220,7 @@ export class MultiLayerThrottlerGuard extends ThrottlerGuard {
       // If Redis is not connected, fail open (allow request) to avoid blocking all traffic
       if (!redis) {
         console.warn(
-          `Redis not connected, skipping rate limit check for key ${fullKey}`,
+          `Redis not connected, skipping a rate limit check (${label})`,
         );
         return true;
       }
@@ -237,7 +242,7 @@ export class MultiLayerThrottlerGuard extends ThrottlerGuard {
     } catch (error) {
       // If Redis is down, fail open (allow request) to avoid blocking all traffic
       // Log error for monitoring
-      console.error(`Rate limit check failed for key ${fullKey}:`, error);
+      console.error(`Rate limit check failed (${label}):`, error);
       return true;
     }
   }

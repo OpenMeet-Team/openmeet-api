@@ -164,10 +164,10 @@ The guard provides user-friendly error messages:
 
 ## Monitoring & Observability
 
-Rate limit checks that fail (e.g., Redis down) are logged to console:
+Rate limit checks that fail (e.g., Redis down) are logged to console, naming what is counted but never the address, code or other value:
 
 ```
-Rate limit check failed for key ratelimit:email:user@example.com: Error: ...
+Rate limit check failed (ratelimit:email): Error: ...
 ```
 
 In production, these should be sent to your logging/monitoring system (DataDog, Sentry, etc.)

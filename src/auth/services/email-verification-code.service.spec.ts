@@ -219,6 +219,21 @@ describe('EmailVerificationCodeService', () => {
       expect(result).toBeNull();
     });
 
+    it('should not log a code it refuses for its format', async () => {
+      const debug = jest
+        .spyOn((service as any).logger, 'debug')
+        .mockImplementation(() => undefined);
+
+      // A real code pasted with a space around it fails the format check
+      const result = await service.validateCode(' 123456', 'any@example.com');
+
+      expect(result).toBeNull();
+      const logged = debug.mock.calls
+        .map((call) => call.map(String).join(' '))
+        .join('\n');
+      expect(logged).not.toContain('123456');
+    });
+
     it('should return null for non-existent code', async () => {
       const result = await service.validateCode('999999', 'any@example.com');
 

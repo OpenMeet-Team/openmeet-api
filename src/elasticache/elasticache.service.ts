@@ -8,6 +8,16 @@ import { ConfigService } from '@nestjs/config';
 import { createClient, RedisClientType } from 'redis';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 
+/**
+ * What a log line may say about a cache key: its first part, which names
+ * the kind of key (`email_verification:<code>` -> `email_verification`).
+ * The rest can be a one-time code, an address or a session id.
+ */
+export function keyKind(key: string): string {
+  const end = key.indexOf(':');
+  return end === -1 ? 'none' : key.substring(0, end);
+}
+
 @Injectable()
 export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ElastiCacheService.name);
@@ -162,7 +172,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
               timedOut = true;
               span.setAttribute('cache.timeout', true);
               span.setAttribute('cache.timeout_ms', this.OPERATION_TIMEOUT);
-              this.logger.warn(`Redis set operation timeout for key: ${key}`);
+              this.logger.warn(
+                `Redis set operation timeout (key kind: ${keyKind(key)})`,
+              );
             }
             resolve();
           }, this.OPERATION_TIMEOUT);
@@ -183,7 +195,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
           } catch (err) {
             operationCompleted = true;
             span.setAttribute('cache.error', err.message);
-            this.logger.error(`Redis set error for key ${key}: ${err.message}`);
+            this.logger.error(
+              `Redis set error (key kind: ${keyKind(key)}): ${err.message}`,
+            );
           }
         })();
 
@@ -206,7 +220,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
         span.setAttribute('cache.error', error.message);
         span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
         span.end();
-        this.logger.error(`Failed to set cache key ${key}: ${error.message}`);
+        this.logger.error(
+          `Failed to set a cache key (key kind: ${keyKind(key)}): ${error.message}`,
+        );
       }
     });
   }
@@ -243,7 +259,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
               timedOut = true;
               span.setAttribute('cache.timeout', true);
               span.setAttribute('cache.timeout_ms', this.OPERATION_TIMEOUT);
-              this.logger.warn(`Redis get operation timeout for key: ${key}`);
+              this.logger.warn(
+                `Redis get operation timeout (key kind: ${keyKind(key)})`,
+              );
             }
             resolve(null);
           }, this.OPERATION_TIMEOUT);
@@ -262,7 +280,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
           .catch((err) => {
             operationCompleted = true;
             span.setAttribute('cache.error', err.message);
-            this.logger.error(`Redis get error for key ${key}: ${err.message}`);
+            this.logger.error(
+              `Redis get error (key kind: ${keyKind(key)}): ${err.message}`,
+            );
             return null;
           });
 
@@ -290,7 +310,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
         span.setAttribute('cache.error', error.message);
         span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
         span.end();
-        this.logger.error(`Failed to get cache key ${key}: ${error.message}`);
+        this.logger.error(
+          `Failed to get a cache key (key kind: ${keyKind(key)}): ${error.message}`,
+        );
         return null;
       }
     });
@@ -305,7 +327,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
       const value = await this.redis.getDel(key);
       return value ? JSON.parse(value as string) : null;
     } catch (error) {
-      this.logger.error(`Failed to getdel cache key ${key}: ${error.message}`);
+      this.logger.error(
+        `Failed to getdel a cache key (key kind: ${keyKind(key)}): ${error.message}`,
+      );
       return null;
     }
   }
@@ -341,7 +365,9 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
       await this.redis.del(key);
     } catch (error) {
       // Swallow all errors to ensure graceful degradation
-      this.logger.error(`Failed to delete cache key ${key}: ${error.message}`);
+      this.logger.error(
+        `Failed to delete a cache key (key kind: ${keyKind(key)}): ${error.message}`,
+      );
     }
   }
 
