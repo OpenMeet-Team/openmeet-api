@@ -303,10 +303,6 @@ export class AuthController {
     default: EMAIL_VERIFICATION_RATE_LIMITS.perIp,
   })
   @RateLimit({
-    email: {
-      limit: EMAIL_VERIFICATION_RATE_LIMITS.perEmail.limit,
-      ttl: EMAIL_VERIFICATION_RATE_LIMITS.perEmail.ttl / 1000, // Convert ms to seconds
-    },
     composite: {
       limit: EMAIL_VERIFICATION_RATE_LIMITS.composite.limit,
       ttl: EMAIL_VERIFICATION_RATE_LIMITS.composite.ttl / 1000, // Convert ms to seconds
@@ -353,12 +349,6 @@ export class AuthController {
   @Throttle({
     default: REQUEST_LOGIN_CODE_RATE_LIMITS.perIp,
   })
-  @RateLimit({
-    email: {
-      limit: REQUEST_LOGIN_CODE_RATE_LIMITS.perEmail.limit,
-      ttl: REQUEST_LOGIN_CODE_RATE_LIMITS.perEmail.ttl / 1000, // Convert ms to seconds
-    },
-  })
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({
     description: 'Login code request processed (email sent if account exists)',
@@ -370,10 +360,11 @@ export class AuthController {
   public async requestLoginCode(
     @Body() requestLoginCodeDto: RequestLoginCodeDto,
     @Request() request,
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{ success: boolean; message: string; flowId: string }> {
     return this.service.requestLoginCode(
       requestLoginCodeDto.email,
       request.tenantId,
+      requestLoginCodeDto.flowId,
     );
   }
 

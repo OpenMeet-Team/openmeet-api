@@ -105,7 +105,6 @@ describe('AuthService', () => {
   };
 
   const mockEmailVerificationCodeService = {
-    generateCode: jest.fn(),
     issueCode: jest.fn(),
     validateCode: jest.fn(),
     getExpiryMinutes: jest.fn().mockReturnValue(10),
@@ -2123,7 +2122,7 @@ describe('AuthService', () => {
       mockMailService.sendLoginCode.mockResolvedValue(undefined);
     });
 
-    it('requestLoginCode should return the flow id, and pass on the one it was given', async () => {
+    it('should return the flow id from requestLoginCode, and pass on the one it was given', async () => {
       mockUserService.findByEmail.mockResolvedValue(user);
 
       const result = await authService.requestLoginCode(
@@ -2141,7 +2140,7 @@ describe('AuthService', () => {
       expect(result.flowId).toBe('F'.repeat(43));
     });
 
-    it('register should return the flow id of the code it sent', async () => {
+    it('should return the flow id of the code register sent', async () => {
       mockRoleService.findByName.mockResolvedValue({ id: 2, name: 'user' });
       mockUserService.create.mockResolvedValue({ ...user, id: 61 });
 
@@ -2163,7 +2162,7 @@ describe('AuthService', () => {
       expect(result.flowId).toBe('F'.repeat(43));
     });
 
-    it('validateLogin should give the flow id with the email-not-verified answer', async () => {
+    it('should give the flow id with the email-not-verified answer from validateLogin', async () => {
       mockUserService.findByEmail.mockResolvedValue({
         ...user,
         status: { id: 2, name: 'inactive' },
@@ -2182,7 +2181,7 @@ describe('AuthService', () => {
       });
     });
 
-    it('verifyEmailCode should check the code with the flow id and the tenant', async () => {
+    it('should check the code with the flow id and the tenant in verifyEmailCode', async () => {
       mockEmailVerificationCodeService.validateCode.mockResolvedValue(null);
 
       await expect(

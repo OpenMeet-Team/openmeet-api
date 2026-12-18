@@ -86,7 +86,7 @@ describe('AuthService - Login Link', () => {
     validateEmailVerificationCode: jest.fn(),
   };
   const mockEmailVerificationCodeService = {
-    generateCode: jest.fn(),
+    issueCode: jest.fn(),
     validateCode: jest.fn(),
   };
   const mockEventRoleService = { findByName: jest.fn() };

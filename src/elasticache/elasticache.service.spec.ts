@@ -51,6 +51,52 @@ describe('ElastiCacheService', () => {
     });
   });
 
+  describe('incrWithTtl', () => {
+    const makeService = (redis: unknown) => {
+      const service = new ElastiCacheService({} as ConfigService);
+      (service as any).redis = redis;
+      return service;
+    };
+    const multiReturning = (exec: jest.Mock) => {
+      const chain = {
+        incr: jest.fn(() => chain),
+        expire: jest.fn(() => chain),
+        exec,
+      };
+      return chain;
+    };
+
+    it('should count in one round trip, and set the expiry only on a new counter', async () => {
+      const chain = multiReturning(jest.fn().mockResolvedValue([3, false]));
+      const service = makeService({ isOpen: true, multi: () => chain });
+
+      await expect(service.incrWithTtl('k', 600)).resolves.toBe(3);
+      expect(chain.incr).toHaveBeenCalledWith('k');
+      expect(chain.expire).toHaveBeenCalledWith('k', 600, 'NX');
+    });
+
+    it('should return null when Redis is not connected', async () => {
+      const service = makeService({ isOpen: false });
+
+      await expect(service.incrWithTtl('k', 600)).resolves.toBeNull();
+    });
+
+    it('should return null, and not log the key, when the call fails', async () => {
+      const chain = multiReturning(
+        jest.fn().mockRejectedValue(new Error('connection lost')),
+      );
+      const service = makeService({ isOpen: true, multi: () => chain });
+      const logError = jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      await expect(
+        service.incrWithTtl('email_verification_flow_tries:secret', 600),
+      ).resolves.toBeNull();
+      expect(String(logError.mock.calls[0][0])).not.toContain('secret');
+    });
+  });
+
   // Keys can hold one-time codes (email_verification:<code>), so a slow or
   // failing Redis call must not write the key to the log: only its first
   // part, which names what kind of key it is.

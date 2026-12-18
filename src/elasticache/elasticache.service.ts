@@ -340,6 +340,32 @@ export class ElastiCacheService implements OnModuleInit, OnModuleDestroy {
    * treats a key it didn't delete as used up. The key isn't logged, since
    * keys can hold one-time codes.
    */
+  /**
+   * Add one to a counter and return the new count. The counter expires
+   * ttlSeconds after the call that made it; later calls don't move that.
+   * Returns null when Redis can't be reached, so callers choose whether to
+   * fail open or closed.
+   */
+  async incrWithTtl(key: string, ttlSeconds: number): Promise<number | null> {
+    try {
+      if (!this.redis?.isOpen) {
+        this.logger.warn('Redis client is not connected, nothing counted');
+        return null;
+      }
+      const [count] = await this.redis
+        .multi()
+        .incr(key)
+        .expire(key, ttlSeconds, 'NX')
+        .exec();
+      return Number(count);
+    } catch (error) {
+      this.logger.error(
+        `Failed to count a cache key (key kind: ${keyKind(key)}): ${error.message}`,
+      );
+      return null;
+    }
+  }
+
   async delCount(key: string): Promise<number> {
     try {
       if (!this.redis?.isOpen) {

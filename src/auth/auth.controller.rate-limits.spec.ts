@@ -64,9 +64,9 @@ describe('AuthController sign-in code limits (production values)', () => {
       }).catch(() => false);
     }
 
-    await expect(
-      call('requestLoginCode', { email: victim }),
-    ).resolves.toBe(true);
+    await expect(call('requestLoginCode', { email: victim })).resolves.toBe(
+      true,
+    );
   });
 
   it('should let the owner try their code, with the flow id they were given, after a stranger tried wrong codes', async () => {

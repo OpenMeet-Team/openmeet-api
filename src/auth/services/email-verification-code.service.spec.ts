@@ -30,6 +30,17 @@ describe('EmailVerificationCodeService', () => {
     delCount: jest.fn((key: string) =>
       Promise.resolve(cacheStore.delete(key) ? 1 : 0),
     ),
+    // Redis INCR, with the expiry set by the call that made the counter
+    incrWithTtl: jest.fn((key: string, ttl: number) => {
+      const item = cacheStore.get(key);
+      const live = item && Date.now() <= item.expiresAt;
+      const value = live ? item.value + 1 : 1;
+      cacheStore.set(key, {
+        value,
+        expiresAt: live ? item.expiresAt : Date.now() + ttl * 1000,
+      });
+      return Promise.resolve(value);
+    }),
   };
 
   const mockConfigService = {
@@ -68,9 +79,17 @@ describe('EmailVerificationCodeService', () => {
     );
   });
 
-  describe('generateCode', () => {
+  // These tests send no flow id with the code, as clients from before flow
+  // ids do. email-verification-code.flows.spec.ts covers flows.
+  const generateCode = async (
+    userId: number,
+    tenantId: string,
+    email: string,
+  ) => (await service.issueCode(userId, tenantId, email)).code;
+
+  describe('issueCode', () => {
     it('should generate a 6-digit numeric code', async () => {
-      const code = await service.generateCode(1, 'tenant', 'test@example.com');
+      const code = await generateCode(1, 'tenant', 'test@example.com');
 
       expect(code).toMatch(/^\d{6}$/);
     });
@@ -80,7 +99,7 @@ describe('EmailVerificationCodeService', () => {
       const tenantId = 'test-tenant';
       const email = 'user@example.com';
 
-      const code = await service.generateCode(userId, tenantId, email);
+      const code = await generateCode(userId, tenantId, email);
       const result = await service.validateCode(code, email);
 
       expect(result).toMatchObject({ userId, tenantId, email });
@@ -88,9 +107,9 @@ describe('EmailVerificationCodeService', () => {
 
     it('should generate different codes each time', async () => {
       const codes = await Promise.all([
-        service.generateCode(1, 'tenant', 'test@example.com'),
-        service.generateCode(1, 'tenant', 'test@example.com'),
-        service.generateCode(1, 'tenant', 'test@example.com'),
+        generateCode(1, 'tenant', 'test@example.com'),
+        generateCode(1, 'tenant', 'test@example.com'),
+        generateCode(1, 'tenant', 'test@example.com'),
       ]);
 
       // At least 2 should be different (very high probability)
@@ -99,16 +118,8 @@ describe('EmailVerificationCodeService', () => {
     });
 
     it('should handle code collisions by regenerating', async () => {
-      const code1 = await service.generateCode(
-        1,
-        'tenant-1',
-        'user1@example.com',
-      );
-      const code2 = await service.generateCode(
-        2,
-        'tenant-2',
-        'user2@example.com',
-      );
+      const code1 = await generateCode(1, 'tenant-1', 'user1@example.com');
+      const code2 = await generateCode(2, 'tenant-2', 'user2@example.com');
 
       // Both should be valid with their respective emails
       const result1 = await service.validateCode(code1, 'user1@example.com');
@@ -118,18 +129,16 @@ describe('EmailVerificationCodeService', () => {
       expect(result2?.userId).toBe(2);
     });
 
-    it('should invalidate old code when generating new code for same user', async () => {
+    it('should leave the first code working when another code is sent for the same user', async () => {
+      // A second request can come from anyone who knows the address, so it
+      // must not cancel the code the owner already has. (A new code in the
+      // same flow does replace it: see the flows spec.)
       const email = 'user@example.com';
-      const code1 = await service.generateCode(1, 'tenant', email);
-      const code2 = await service.generateCode(1, 'tenant', email);
+      const code1 = await generateCode(1, 'tenant', email);
+      const code2 = await generateCode(1, 'tenant', email);
 
-      // Old code should be invalid
-      const result1 = await service.validateCode(code1, email);
-      expect(result1).toBeNull();
-
-      // New code should be valid
-      const result2 = await service.validateCode(code2, email);
-      expect(result2).not.toBeNull();
+      expect(await service.validateCode(code1, email)).not.toBeNull();
+      expect(await service.validateCode(code2, email)).not.toBeNull();
     });
   });
 
@@ -139,7 +148,7 @@ describe('EmailVerificationCodeService', () => {
       const tenantId = 'tenant-xyz';
       const email = 'valid@example.com';
 
-      const code = await service.generateCode(userId, tenantId, email);
+      const code = await generateCode(userId, tenantId, email);
       const result = await service.validateCode(code, email);
 
       expect(result).toEqual({
@@ -151,18 +160,14 @@ describe('EmailVerificationCodeService', () => {
     });
 
     it('should reject code with wrong email (security check)', async () => {
-      const code = await service.generateCode(
-        1,
-        'tenant',
-        'correct@example.com',
-      );
+      const code = await generateCode(1, 'tenant', 'correct@example.com');
       const result = await service.validateCode(code, 'wrong@example.com');
 
       expect(result).toBeNull();
     });
 
     it('should be case-insensitive for email matching', async () => {
-      const code = await service.generateCode(1, 'tenant', 'User@Example.COM');
+      const code = await generateCode(1, 'tenant', 'User@Example.COM');
       const result = await service.validateCode(code, 'user@example.com');
 
       expect(result).not.toBeNull();
@@ -170,7 +175,7 @@ describe('EmailVerificationCodeService', () => {
 
     it('should only allow code to be used once', async () => {
       const email = 'user@example.com';
-      const code = await service.generateCode(789, 'tenant', email);
+      const code = await generateCode(789, 'tenant', email);
 
       const firstUse = await service.validateCode(code, email);
       const secondUse = await service.validateCode(code, email);
@@ -181,7 +186,7 @@ describe('EmailVerificationCodeService', () => {
 
     it('should accept a code only once when two requests use it at the same time', async () => {
       const email = 'user@example.com';
-      const code = await service.generateCode(789, 'tenant', email);
+      const code = await generateCode(789, 'tenant', email);
 
       const results = await Promise.all([
         service.validateCode(code, email),
@@ -192,11 +197,7 @@ describe('EmailVerificationCodeService', () => {
     });
 
     it('should leave a code usable after a try with the wrong email', async () => {
-      const code = await service.generateCode(
-        1,
-        'tenant',
-        'correct@example.com',
-      );
+      const code = await generateCode(1, 'tenant', 'correct@example.com');
 
       const wrongEmail = await service.validateCode(code, 'wrong@example.com');
       const rightEmail = await service.validateCode(
@@ -211,7 +212,7 @@ describe('EmailVerificationCodeService', () => {
 
     it('should refuse a code it could not delete', async () => {
       const email = 'user@example.com';
-      const code = await service.generateCode(789, 'tenant', email);
+      const code = await generateCode(789, 'tenant', email);
       mockElastiCacheService.delCount.mockResolvedValueOnce(0);
 
       const result = await service.validateCode(code, email);
@@ -257,7 +258,7 @@ describe('EmailVerificationCodeService', () => {
     });
 
     it('should use 15-minute expiration', async () => {
-      await service.generateCode(1, 'tenant', 'test@example.com');
+      await generateCode(1, 'tenant', 'test@example.com');
 
       // Check TTL was set to 15 minutes (15 * 60 seconds)
       const expectedTTL = 15 * 60;
@@ -274,11 +275,7 @@ describe('EmailVerificationCodeService', () => {
   describe('security', () => {
     it('should prevent guessing attacks - code useless without email', async () => {
       // Generate code for user A
-      const codeA = await service.generateCode(
-        1,
-        'tenant',
-        'usera@example.com',
-      );
+      const codeA = await generateCode(1, 'tenant', 'usera@example.com');
 
       // User B tries to use the code with their email
       const resultB = await service.validateCode(codeA, 'userb@example.com');
@@ -291,7 +288,7 @@ describe('EmailVerificationCodeService', () => {
       // Generate 100 codes and verify they are mostly unique
       const codes = await Promise.all(
         Array.from({ length: 100 }, (_, i) =>
-          service.generateCode(1, 'tenant', `user${i}@example.com`),
+          generateCode(1, 'tenant', `user${i}@example.com`),
         ),
       );
 

@@ -14,6 +14,7 @@ import ms from 'ms';
 import crypto from 'crypto';
 import { randomStringGenerator } from '@nestjs/common/utils/random-string-generator.util';
 import { JwtService } from '@nestjs/jwt';
+import { ThrottlerException } from '@nestjs/throttler';
 import bcrypt from 'bcryptjs';
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
 import { AuthUpdateDto } from './dto/auth-update.dto';
@@ -139,9 +140,10 @@ export class AuthService {
         `User ${user.email} attempting login with unverified email. Sending verification code.`,
       );
 
+      let flowId: string | undefined;
       try {
         // Generate and send verification code
-        const code = await this.emailVerificationCodeService.generateCode(
+        const issued = await this.emailVerificationCodeService.issueCode(
           user.id,
           tenantId,
           user.email,
@@ -151,27 +153,34 @@ export class AuthService {
           to: user.email,
           data: {
             name: user.firstName || 'there',
-            code,
+            code: issued.code,
+            expiryMinutes: this.emailVerificationCodeService.getExpiryMinutes(),
           },
         });
+        flowId = issued.flowId;
 
         this.logger.log(
           `Verification code sent to unverified user: ${user.email}`,
         );
       } catch (error) {
+        // Too many codes for this address: say so, rather than that one
+        // was sent
+        if (error instanceof ThrottlerException) throw error;
         this.logger.error(
           `Failed to send verification code to ${user.email}:`,
           error,
         );
       }
 
-      // Return special error that includes email_not_verified flag
+      // Return special error that includes email_not_verified flag, and the
+      // flow id to send with the code
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
         errors: {
           email:
             'Email not verified. A verification code has been sent to your email.',
           email_not_verified: true,
+          ...(flowId ? { flowId } : {}),
         },
       });
     }
@@ -448,19 +457,20 @@ export class AuthService {
       },
     });
 
-    // Generate 6-digit verification code
-    const code = await this.emailVerificationCodeService.generateCode(
+    // Generate the verification code, in a flow of its own
+    const { code, flowId } = await this.emailVerificationCodeService.issueCode(
       user.id,
       tenantId,
       dto.email,
     );
 
-    // Send verification email with 6-digit code
+    // Send verification email with the code
     await this.mailService.sendLoginCode({
       to: dto.email,
       data: {
         name: dto.firstName || 'User',
         code,
+        expiryMinutes: this.emailVerificationCodeService.getExpiryMinutes(),
       },
     });
 
@@ -472,6 +482,7 @@ export class AuthService {
       message:
         'Registration successful. Please check your email to verify your account.',
       email: dto.email,
+      flowId,
     };
   }
 
@@ -1365,7 +1376,10 @@ export class AuthService {
 
     // 1. Validate code
     const verificationData =
-      await this.emailVerificationCodeService.validateCode(code, dto.email);
+      await this.emailVerificationCodeService.validateCode(code, dto.email, {
+        flowId: dto.flowId,
+        tenantId,
+      });
 
     if (!verificationData) {
       throw new UnprocessableEntityException(VERIFICATION_ERROR);
@@ -1443,11 +1457,14 @@ export class AuthService {
    * Sends a 6-digit code to the user's email
    * @param email - User's email address
    * @param tenantId - Tenant ID
+   * @param flowId - The flow id from this client's earlier code, if any
+   * @returns flowId - The client sends it with the code
    */
   async requestLoginCode(
     email: string,
     tenantId: string,
-  ): Promise<{ success: boolean; message: string }> {
+    flowId?: string,
+  ): Promise<{ success: boolean; message: string; flowId: string }> {
     // Normalize email
     const normalizedEmail = email.toLowerCase().trim();
 
@@ -1468,11 +1485,13 @@ export class AuthService {
       );
     }
 
-    // Generate 6-digit verification code (for both active and inactive users)
-    const code = await this.emailVerificationCodeService.generateCode(
+    // Generate the code (for both active and inactive users), in this
+    // client's flow if it sent one
+    const issued = await this.emailVerificationCodeService.issueCode(
       user.id,
       tenantId,
       normalizedEmail,
+      flowId,
     );
 
     // Send login code email
@@ -1480,7 +1499,8 @@ export class AuthService {
       to: normalizedEmail,
       data: {
         name: user.firstName || 'there',
-        code,
+        code: issued.code,
+        expiryMinutes: this.emailVerificationCodeService.getExpiryMinutes(),
       },
     });
 
@@ -1500,6 +1520,7 @@ export class AuthService {
     return {
       success: true,
       message: 'We sent a login code to your email.',
+      flowId: issued.flowId,
     };
   }
 

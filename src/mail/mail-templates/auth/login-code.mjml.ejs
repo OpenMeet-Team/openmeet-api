@@ -36,7 +36,7 @@
           </mj-text>
 
           <mj-text color="#666666" font-size="14px">
-            This code will expire in 7 days. If you didn't request this code, you can safely ignore this email.
+            This code will expire in <%= typeof expiryMinutes === 'number' ? expiryMinutes + ' minutes' : 'a few minutes' %>. If you didn't request this code, you can safely ignore this email.
           </mj-text>
         </mj-column>
       </mj-section>

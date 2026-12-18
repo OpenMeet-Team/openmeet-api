@@ -375,6 +375,8 @@ export class MailService {
     mailData: MailData<{
       name: string;
       code: string;
+      /** How long the code lasts, for the email to say */
+      expiryMinutes?: number;
     }>,
   ): Promise<void> {
     this.getTenantConfig();
@@ -388,6 +390,7 @@ export class MailService {
         tenantConfig: this.tenantConfig,
         name: mailData.data.name,
         code: mailData.data.code,
+        expiryMinutes: mailData.data.expiryMinutes,
         app_name: this.tenantConfig.name,
       },
     });
