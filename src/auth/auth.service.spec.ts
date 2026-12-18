@@ -53,6 +53,7 @@ describe('AuthService', () => {
     findOrCreateUser: jest.fn(),
     update: jest.fn(),
     resolveBlueskyHandle: jest.fn(),
+    create: jest.fn(),
   };
 
   const mockJwtService = {
@@ -73,6 +74,7 @@ describe('AuthService', () => {
 
   const mockMailService = {
     sendEmail: jest.fn(),
+    sendLoginCode: jest.fn(),
   };
 
   const mockRoleService = {
@@ -104,7 +106,9 @@ describe('AuthService', () => {
 
   const mockEmailVerificationCodeService = {
     generateCode: jest.fn(),
+    issueCode: jest.fn(),
     validateCode: jest.fn(),
+    getExpiryMinutes: jest.fn().mockReturnValue(10),
   };
 
   const mockEventRoleService = {
@@ -2093,6 +2097,121 @@ describe('AuthService', () => {
             analytics: { optOut: true },
             notifications: { email: false },
           },
+        }),
+      );
+    });
+  });
+
+  // An emailed code is tied to the flow (browser) that asked for it: every
+  // route that sends one hands the flow id back, and verifying takes it.
+  describe('emailed codes carry a flow id', () => {
+    const user = {
+      id: 60,
+      email: 'flow@example.com',
+      firstName: 'Flow',
+      password: 'hashed',
+      provider: AuthProvidersEnum.email,
+      role: { id: 2, name: 'user' },
+      status: { id: 1, name: 'active' },
+    };
+
+    beforeEach(() => {
+      mockEmailVerificationCodeService.issueCode.mockResolvedValue({
+        code: '123456',
+        flowId: 'F'.repeat(43),
+      });
+      mockMailService.sendLoginCode.mockResolvedValue(undefined);
+    });
+
+    it('requestLoginCode should return the flow id, and pass on the one it was given', async () => {
+      mockUserService.findByEmail.mockResolvedValue(user);
+
+      const result = await authService.requestLoginCode(
+        'Flow@Example.com',
+        'test-tenant',
+        'G'.repeat(43),
+      );
+
+      expect(mockEmailVerificationCodeService.issueCode).toHaveBeenCalledWith(
+        user.id,
+        'test-tenant',
+        'flow@example.com',
+        'G'.repeat(43),
+      );
+      expect(result.flowId).toBe('F'.repeat(43));
+    });
+
+    it('register should return the flow id of the code it sent', async () => {
+      mockRoleService.findByName.mockResolvedValue({ id: 2, name: 'user' });
+      mockUserService.create.mockResolvedValue({ ...user, id: 61 });
+
+      const result = await authService.register(
+        {
+          email: 'new@example.com',
+          password: 'secret123',
+          firstName: 'New',
+          lastName: 'Person',
+        } as any,
+        'test-tenant',
+      );
+
+      expect(mockEmailVerificationCodeService.issueCode).toHaveBeenCalledWith(
+        61,
+        'test-tenant',
+        'new@example.com',
+      );
+      expect(result.flowId).toBe('F'.repeat(43));
+    });
+
+    it('validateLogin should give the flow id with the email-not-verified answer', async () => {
+      mockUserService.findByEmail.mockResolvedValue({
+        ...user,
+        status: { id: 2, name: 'inactive' },
+      });
+
+      const error = await authService
+        .validateLogin(
+          { email: user.email, password: 'whatever' } as any,
+          'test-tenant',
+        )
+        .catch((e) => e);
+
+      expect(error.getResponse().errors).toMatchObject({
+        email_not_verified: true,
+        flowId: 'F'.repeat(43),
+      });
+    });
+
+    it('verifyEmailCode should check the code with the flow id and the tenant', async () => {
+      mockEmailVerificationCodeService.validateCode.mockResolvedValue(null);
+
+      await expect(
+        authService.verifyEmailCode(
+          {
+            code: '123456',
+            email: user.email,
+            flowId: 'F'.repeat(43),
+          } as any,
+          'test-tenant',
+        ),
+      ).rejects.toThrow();
+
+      expect(
+        mockEmailVerificationCodeService.validateCode,
+      ).toHaveBeenCalledWith('123456', user.email, {
+        flowId: 'F'.repeat(43),
+        tenantId: 'test-tenant',
+      });
+    });
+
+    it('should tell the person how long the code lasts', async () => {
+      mockUserService.findByEmail.mockResolvedValue(user);
+
+      await authService.requestLoginCode(user.email, 'test-tenant');
+
+      expect(mockMailService.sendLoginCode).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ code: '123456', expiryMinutes: 10 }),
         }),
       );
     });
