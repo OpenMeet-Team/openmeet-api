@@ -19,6 +19,7 @@ import { getBuildInfo } from './utils/version';
 import cookieParser from 'cookie-parser';
 import { ContrailProvider } from './contrail/contrail.provider';
 import { assertSealedAtprotoConfig } from './utils/atproto-network';
+import { checkServedTenants } from './utils/tenant-config';
 
 // Add direct console.log for startup debugging - these will show even before logger is configured
 const startupLog = (message: string) => {
@@ -32,6 +33,9 @@ async function bootstrap() {
     // A sealed API (ATPROTO_SEALED_NETWORK=true, local and CI tests) refuses to
     // start pointed at the public atproto network. A no-op everywhere else.
     assertSealedAtprotoConfig();
+
+    // SINGLE_TENANT_ID must name a configured tenant, or the API won't start.
+    startupLog(checkServedTenants());
 
     const app = await NestFactory.create(AppModule, {
       bufferLogs: false, // Changed from true to false to output logs immediately

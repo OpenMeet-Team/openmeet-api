@@ -1,5 +1,79 @@
 import * as fs from 'fs';
+import { UnauthorizedException } from '@nestjs/common';
 import { TenantConfig } from '../core/constants/constant';
+
+type Env = Record<string, string | undefined>;
+
+/**
+ * Single-tenant mode.
+ *
+ * SINGLE_TENANT_ID names the one tenant this API serves. Set, a tenant a caller
+ * names (the x-tenant-id header, a tenantId query or path parameter, an OAuth
+ * state, a cookie, a Matrix room alias, the Host a sitemap is asked for on) is
+ * accepted only if it is that one; every other tenant, configured or not, is
+ * refused the same way.
+ *
+ * Scheduled jobs and queue consumers still work through every configured
+ * tenant, but what they need from the API's tenant-public endpoints for any
+ * other tenant is refused (atproto client metadata and JWKS, so those PDS
+ * sessions may fail to refresh; Matrix room alias lookups), and that work
+ * fails and is logged.
+ *
+ * Unset (or empty), nothing changes: every tenant is accepted as before.
+ */
+export function getSingleTenantId(env: Env = process.env): string | undefined {
+  const tenantId = env.SINGLE_TENANT_ID?.trim();
+  return tenantId ? tenantId : undefined;
+}
+
+/** Whether this API serves the tenant: always when SINGLE_TENANT_ID is unset. */
+export function isTenantAccepted(
+  tenantId: unknown,
+  env: Env = process.env,
+): boolean {
+  const singleTenantId = getSingleTenantId(env);
+  return singleTenantId === undefined || tenantId === singleTenantId;
+}
+
+/**
+ * Throws the 401 a missing tenant gets ("Tenant ID is required") for a tenant
+ * this API does not serve. It names no tenant.
+ */
+export function assertTenantAccepted(
+  tenantId: unknown,
+  env: Env = process.env,
+): void {
+  if (!isTenantAccepted(tenantId, env)) {
+    throw new UnauthorizedException('Tenant ID is required');
+  }
+}
+
+/**
+ * The configured tenants a caller may reach: all of them, or only the one
+ * SINGLE_TENANT_ID names. For lookups driven by a request (an email or session
+ * searched for across tenants), not for jobs that work through every tenant.
+ */
+export function fetchAcceptedTenants(env: Env = process.env): TenantConfig[] {
+  return fetchTenants().filter((tenant) => isTenantAccepted(tenant.id, env));
+}
+
+/**
+ * Checked once at startup: says which tenants the API serves, and refuses to
+ * start when SINGLE_TENANT_ID names a tenant that is not configured, so a
+ * typo stops the API instead of refusing every tenant request.
+ */
+export function checkServedTenants(env: Env = process.env): string {
+  const singleTenantId = getSingleTenantId(env);
+  if (singleTenantId === undefined) {
+    return 'serving all configured tenants';
+  }
+  if (!isConfiguredTenantId(singleTenantId)) {
+    throw new Error(
+      `SINGLE_TENANT_ID ${JSON.stringify(singleTenantId)} is not a configured tenant`,
+    );
+  }
+  return `serving one tenant: ${singleTenantId}`;
+}
 
 export function fetchTenants(): TenantConfig[] {
   try {
@@ -66,7 +140,8 @@ export function getTenantConfig(tenantId: string): TenantConfig {
 }
 
 export function getTenantByFrontendDomain(domain: string): TenantConfig | null {
-  const tenants = fetchTenants();
+  // Look only among the tenants this API serves.
+  const tenants = fetchAcceptedTenants();
 
   // First try exact match
   let tenant = tenants.find((t) => t.frontendDomain === domain);

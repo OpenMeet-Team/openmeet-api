@@ -544,4 +544,98 @@ describe('OidcService', () => {
       expect(userInfo.name).toBe('fallback-user');
     });
   });
+
+  describe('lookups across tenants, by SINGLE_TENANT_ID', () => {
+    const saved = {
+      single: process.env.SINGLE_TENANT_ID,
+      tenants: process.env.TENANTS_B64,
+    };
+    const tenantIds = () =>
+      mockTenantConnectionService.getTenantConnection.mock.calls.map(
+        ([tenantId]) => tenantId,
+      );
+
+    beforeEach(() => {
+      delete process.env.SINGLE_TENANT_ID;
+      process.env.TENANTS_B64 = Buffer.from(
+        JSON.stringify([
+          { id: 'tenantA', name: 'A' },
+          { id: 'tenantB', name: 'B' },
+        ]),
+      ).toString('base64');
+      // No tenant has the email, so every tenant searched is asked.
+      mockTenantConnectionService.getTenantConnection.mockResolvedValue({
+        getRepository: () => ({ findOne: jest.fn().mockResolvedValue(null) }),
+      } as any);
+    });
+
+    afterAll(() => {
+      if (saved.single === undefined) delete process.env.SINGLE_TENANT_ID;
+      else process.env.SINGLE_TENANT_ID = saved.single;
+      if (saved.tenants === undefined) delete process.env.TENANTS_B64;
+      else process.env.TENANTS_B64 = saved.tenants;
+    });
+
+    it('should search every tenant for an email when the setting is unset', async () => {
+      await service.findUserByEmailAcrossTenants('someone@example.com');
+      expect(tenantIds()).toEqual(['tenantA', 'tenantB']);
+    });
+
+    it('should search only the configured tenant for an email when the setting is set', async () => {
+      process.env.SINGLE_TENANT_ID = 'tenantB';
+      await service.findUserByEmailAcrossTenants('someone@example.com');
+      expect(tenantIds()).toEqual(['tenantB']);
+    });
+  });
+
+  describe('refreshAccessToken, by SINGLE_TENANT_ID', () => {
+    const saved = process.env.SINGLE_TENANT_ID;
+    const refresh = (tenantId: string) =>
+      service.refreshAccessToken({
+        grant_type: 'refresh_token',
+        refresh_token: service['generateRefreshToken'](
+          123,
+          tenantId,
+          'matrix_synapse',
+          'openid profile email',
+          'previous-access-token',
+        ),
+        client_id: 'matrix_synapse',
+        client_secret: 'test-secret',
+      });
+
+    beforeEach(() => {
+      delete process.env.SINGLE_TENANT_ID;
+      process.env.MATRIX_OIDC_CLIENT_SECRET = 'test-secret';
+      mockUserService.findById.mockResolvedValue(mockUser as any);
+    });
+
+    afterAll(() => {
+      if (saved === undefined) delete process.env.SINGLE_TENANT_ID;
+      else process.env.SINGLE_TENANT_ID = saved;
+    });
+
+    it('should refresh a token of any tenant when the setting is unset', async () => {
+      await expect(refresh('tenantA')).resolves.toMatchObject({
+        access_token: expect.any(String),
+      });
+      expect(mockUserService.findById).toHaveBeenCalledWith(123, 'tenantA');
+    });
+
+    it('should refresh a token of the configured tenant', async () => {
+      process.env.SINGLE_TENANT_ID = 'tenantB';
+      await expect(refresh('tenantB')).resolves.toMatchObject({
+        access_token: expect.any(String),
+      });
+      expect(mockUserService.findById).toHaveBeenCalledWith(123, 'tenantB');
+    });
+
+    it('should refuse a token of another tenant like any invalid token, before looking the user up', async () => {
+      process.env.SINGLE_TENANT_ID = 'tenantB';
+      await expect(refresh('tenantA')).rejects.toThrow(
+        new UnauthorizedException('Invalid refresh token'),
+      );
+      expect(mockUserService.findById).not.toHaveBeenCalled();
+    });
+  });
 });

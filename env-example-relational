@@ -16,6 +16,18 @@ TENANTS_B64=W3siaWQiOiIiLCJuYW1lIjoiUHVibGljIiwiZnJvbnRlbmREb21haW4iOiJodHRwOi8v
 # Test tenant, must exist in the TENANTS_B64 variable
 TEST_TENANT_ID=testing
 
+# Single-tenant mode: the id of the one tenant this API serves. Set, any other
+# tenant a request names (x-tenant-id header, tenantId query or path, OAuth
+# state, OIDC cookie or refresh token, Matrix room alias, sitemap Host) is
+# refused: the 401 a missing tenant gets ("Tenant ID is required") where a
+# request names it, otherwise what an unknown tenant or an invalid token gets.
+# Scheduled jobs still run for every tenant, but what they need from the
+# API's tenant-public endpoints for any other tenant (atproto client metadata
+# and JWKS, Matrix room alias lookups) is refused, and that work fails and is
+# logged. The API won't start if the value is not a configured tenant.
+# Unset or empty, nothing changes.
+# SINGLE_TENANT_ID=
+
 # Admin of the installation
 ADMIN_EMAIL=admin@openmeet.net
 ADMIN_PASSWORD=secret

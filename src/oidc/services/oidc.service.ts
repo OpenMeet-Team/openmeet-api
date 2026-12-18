@@ -4,7 +4,10 @@ import { JwtService } from '@nestjs/jwt';
 import { UserService } from '../../user/user.service';
 import { Trace } from '../../utils/trace.decorator';
 import { TenantConnectionService } from '../../tenant/tenant.service';
-import { fetchTenants } from '../../utils/tenant-config';
+import {
+  fetchAcceptedTenants,
+  isTenantAccepted,
+} from '../../utils/tenant-config';
 import { UserEntity } from '../../user/infrastructure/persistence/relational/entities/user.entity';
 import { SessionService } from '../../session/session.service';
 import { GlobalMatrixValidationService } from '../../matrix/services/global-matrix-validation.service';
@@ -397,6 +400,12 @@ export class OidcService {
 
     if (refreshPayload.type !== 'refresh_token') {
       throw new UnauthorizedException('Invalid token type');
+    }
+
+    // The token names its tenant: refresh only one of a tenant this API
+    // serves (SINGLE_TENANT_ID), and answer any other like an invalid token.
+    if (!isTenantAccepted(refreshPayload.tenant_id)) {
+      throw new UnauthorizedException('Invalid refresh token');
     }
 
     // Use client_id from refresh token if not provided
@@ -828,7 +837,8 @@ export class OidcService {
   async findUserByEmailAcrossTenants(
     email: string,
   ): Promise<{ user: UserEntity; tenantId: string } | null> {
-    const tenants = fetchTenants();
+    // Only the tenants this API serves (all, unless SINGLE_TENANT_ID is set).
+    const tenants = fetchAcceptedTenants();
 
     for (const tenant of tenants) {
       try {

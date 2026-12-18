@@ -170,5 +170,45 @@ describe('AuthGoogleController', () => {
         '/auth/error?message=Missing+tenant+information',
       );
     });
+
+    describe('with SINGLE_TENANT_ID set', () => {
+      const saved = process.env.SINGLE_TENANT_ID;
+      beforeEach(() => {
+        process.env.SINGLE_TENANT_ID = 'tenant-123';
+      });
+      afterAll(() => {
+        if (saved === undefined) delete process.env.SINGLE_TENANT_ID;
+        else process.env.SINGLE_TENANT_ID = saved;
+      });
+
+      it('should complete sign-in when the state names the configured tenant', async () => {
+        const res = mockResponse();
+        const state = createState({ tenantId: 'tenant-123', platform: 'web' });
+        mockAuthGoogleService.handleCallback.mockResolvedValue({
+          redirectUrl: 'https://platform.openmeet.net/auth/google/callback',
+          sessionId: undefined,
+        });
+
+        await controller.callback('auth-code-123', state, res);
+
+        expect(mockAuthGoogleService.handleCallback).toHaveBeenCalled();
+        expect(res.redirect).toHaveBeenCalledWith(
+          'https://platform.openmeet.net/auth/google/callback',
+        );
+      });
+
+      it('should treat a state naming another tenant as missing its tenant', async () => {
+        const res = mockResponse();
+        const state = createState({ tenantId: 'tenant-456', platform: 'web' });
+
+        await controller.callback('auth-code-123', state, res);
+
+        expect(mockAuthGoogleService.handleCallback).not.toHaveBeenCalled();
+        expect(res.cookie).not.toHaveBeenCalled();
+        expect(res.redirect).toHaveBeenCalledWith(
+          '/auth/error?message=Missing+tenant+information',
+        );
+      });
+    });
   });
 });
