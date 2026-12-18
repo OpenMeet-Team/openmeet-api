@@ -48,6 +48,24 @@ describe('MultiLayerThrottlerGuard', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
+  it('should count the same Redis keys as before', async () => {
+    // Live counters are keyed like this; a change would reset or split them.
+    const incr = jest.fn().mockResolvedValue(1);
+    const expire = jest.fn().mockResolvedValue(1);
+    const guard = makeGuard({ incr, expire });
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+
+    expect(incr.mock.calls).toEqual([
+      ['ratelimit:email:person@example.com'],
+      ['ratelimit:email_code:person@example.com:123456'],
+    ]);
+    expect(expire.mock.calls).toEqual([
+      ['ratelimit:email:person@example.com', 3600],
+      ['ratelimit:email_code:person@example.com:123456', 3600],
+    ]);
+  });
+
   it('should not log the address or the code when a counter fails', async () => {
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
     const guard = makeGuard({
