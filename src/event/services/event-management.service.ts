@@ -48,11 +48,15 @@ import { GroupMemberQueryService } from '../../group-member/group-member-query.s
 import { GroupRole } from '../../core/constants/constant';
 import { EventQueryService } from '../services/event-query.service';
 import { BLUESKY_COLLECTIONS } from '../../bluesky/BlueskyTypes';
-import { AtprotoPublisherService } from '../../atproto-publisher/atproto-publisher.service';
+import {
+  AtprotoPublisherService,
+  PUBLISHABLE_EVENT_STATUSES,
+} from '../../atproto-publisher/atproto-publisher.service';
 import { markAtprotoSynced } from '../../atproto-publisher/atproto-sync.utils';
 import { SyncAtprotoResponseDto } from '../dto/sync-atproto-response.dto';
 import { EVENT_SERIES_UNAVAILABLE_MESSAGE } from '../../event-series/event-series-unavailable.guard';
 import { TID } from '@atproto/common-web';
+import { SessionResult } from '../../pds/pds-session.service';
 
 @Injectable({ scope: Scope.REQUEST })
 export class EventManagementService {
@@ -285,6 +289,8 @@ export class EventManagementService {
     }
 
     let createdEvent;
+    // The session the pre-flight checked, reused to publish after the save
+    let checkedSession: SessionResult | undefined;
 
     // If this is a Bluesky event and it's being published, create it in Bluesky first
     // Only sync public events to Bluesky (defense in depth - validation above should catch this)
@@ -396,23 +402,27 @@ export class EventManagementService {
     } else {
       // For non-Bluesky events, pre-flight check for AT Protocol publishing
       // If this is a public event, ensure we can publish BEFORE creating in DB
+      // The same statuses the publisher writes (a public event created as
+      // cancelled is published too), so none is saved before the check
       const isPublicEvent =
         eventData.visibility === EventVisibility.Public &&
-        eventData.status === EventStatus.Published &&
+        PUBLISHABLE_EVENT_STATUSES.has(eventData.status as EventStatus) &&
         !createEventDto.sourceType;
 
       if (isPublicEvent && user) {
         // Attempt to ensure AT Protocol publishing capability
         // If user doesn't have an identity, that's fine - event will be created but not published
         // If user HAS an identity but we can't get a session, that's also logged but not fatal
-        await this.atprotoPublisherService.ensurePublishingCapability(
-          this.request.tenantId,
-          {
-            ulid: user.ulid,
-            slug: user.slug,
-            email: user.email,
-          },
-        );
+        const capability =
+          await this.atprotoPublisherService.ensurePublishingCapability(
+            this.request.tenantId,
+            {
+              ulid: user.ulid,
+              slug: user.slug,
+              email: user.email,
+            },
+          );
+        checkedSession = capability?.session;
         // Note: We don't throw if this returns null - user can still create events
         // The publishEvent call later will handle the actual publishing decision
       }
@@ -500,6 +510,7 @@ export class EventManagementService {
       const publishResult = await this.atprotoPublisherService.publishEvent(
         eventToPublish,
         this.request.tenantId,
+        { session: checkedSession },
       );
 
       if (

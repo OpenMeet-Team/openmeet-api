@@ -809,6 +809,33 @@ describe('AuthService', () => {
       });
     });
 
+    it.each([
+      ['not marked', true, null],
+      ['marked signed out', false, '2026-12-14T00:00:00.000Z'],
+    ])(
+      'should report a held account that is %s with hasActiveSession %s',
+      async (_label, expected, mark) => {
+        mockUserService.findById.mockResolvedValue(mockUser);
+        mockUserService.resolveBlueskyHandle.mockResolvedValue(undefined);
+        mockUserAtprotoIdentityService.findByUserUlid.mockResolvedValue({
+          id: 1,
+          did: 'did:plc:abc123',
+          pdsCredentials: 'encrypted',
+          isCustodial: true,
+        });
+        mockElastiCacheService.get.mockImplementation((key: string) =>
+          Promise.resolve(
+            key === 'pds:signed-out:test-tenant:did:plc:abc123' ? mark : null,
+          ),
+        );
+
+        const result = await authService.me(jwtPayload);
+
+        expect(result?.atprotoIdentity?.hasActiveSession).toBe(expected);
+        mockElastiCacheService.get.mockReset();
+      },
+    );
+
     it('should set atprotoIdentity to null when user has none', async () => {
       // Arrange
       mockUserService.findById.mockResolvedValue(mockUser);

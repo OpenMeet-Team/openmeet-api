@@ -33,6 +33,7 @@ import { EventAttendeeQueryService } from './event-attendee-query.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AtprotoPublisherService } from '../atproto-publisher/atproto-publisher.service';
 import { markAtprotoSynced } from '../atproto-publisher/atproto-sync.utils';
+import { SessionResult } from '../pds/pds-session.service';
 
 @Injectable({ scope: Scope.REQUEST, durable: true })
 export class EventAttendeeService {
@@ -176,6 +177,7 @@ export class EventAttendeeService {
   @Trace('event-attendee.syncRsvpToAtproto')
   private async syncRsvpToAtproto(
     attendee: EventAttendeesEntity,
+    checkedSession?: SessionResult,
   ): Promise<void> {
     // Only sync for non-Bluesky events (Bluesky events are handled by syncRsvpToBluesky)
     if (attendee.event?.sourceType === EventSourceType.BLUESKY) {
@@ -189,6 +191,7 @@ export class EventAttendeeService {
     const publishResult = await this.atprotoPublisherService.publishRsvp(
       attendee,
       this.request.tenantId,
+      checkedSession,
     );
 
     if (publishResult.action === 'published') {
@@ -231,6 +234,15 @@ export class EventAttendeeService {
       throw new BadRequestException('Cannot RSVP to a past event');
     }
 
+    // Refuse before saving if the RSVP needs a record OpenMeet cannot write
+    const checkedSession =
+      await this.atprotoPublisherService.assertRsvpCanPublish(
+        this.request.tenantId,
+        createEventAttendeeDto.user?.ulid,
+        createEventAttendeeDto.event,
+        createEventAttendeeDto.status,
+      );
+
     // Log creation attempt with key info for debugging
     this.logger.debug(
       `[create] Creating event attendee for event ${createEventAttendeeDto.event.slug || createEventAttendeeDto.event.id}, user ${createEventAttendeeDto.user.slug || createEventAttendeeDto.user.id}`,
@@ -266,7 +278,7 @@ export class EventAttendeeService {
           relations: ['event', 'user'],
         });
         if (attendeeWithEvent) {
-          await this.syncRsvpToAtproto(attendeeWithEvent);
+          await this.syncRsvpToAtproto(attendeeWithEvent, checkedSession);
         }
 
         // Emit event for activity feed
@@ -1145,6 +1157,15 @@ export class EventAttendeeService {
       throw new NotFoundException('No attendance record found for this user');
     }
 
+    // Refuse before saving if the RSVP needs a record OpenMeet cannot write
+    const checkedSession =
+      await this.atprotoPublisherService.assertRsvpCanPublish(
+        this.request.tenantId,
+        attendee.user?.ulid,
+        attendee.event,
+        newStatus,
+      );
+
     // Update the status
     attendee.status = newStatus;
 
@@ -1165,7 +1186,7 @@ export class EventAttendeeService {
     );
 
     // Sync reactivated status to AT Protocol (user's PDS) for non-Bluesky events
-    await this.syncRsvpToAtproto(updatedAttendee);
+    await this.syncRsvpToAtproto(updatedAttendee, checkedSession);
 
     return updatedAttendee;
   }

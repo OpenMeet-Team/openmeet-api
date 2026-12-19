@@ -68,6 +68,7 @@ import {
 import { getAtprotoConfiguredScopes } from '../utils/bluesky';
 import { OAuthSession } from '@atproto/oauth-client';
 import { CreateLoginLinkResponseDto } from './dto/create-login-link-response.dto';
+import { signedOutMarkKey } from '../pds/pds-session.service';
 
 @Injectable()
 export class AuthService {
@@ -688,8 +689,15 @@ export class AuthService {
           let scopeHasMismatch = false;
           let scopeMissingScopes: string[] = [];
           if (identity.isCustodial && identity.pdsCredentials) {
-            // Custodial with credentials can always create a session
+            // OpenMeet holds the password: active unless the PDS refused it
             hasActiveSession = true;
+            try {
+              hasActiveSession = !(await this.elastiCacheService.get(
+                signedOutMarkKey(tenantId, identity.did),
+              ));
+            } catch {
+              // Cache unreadable: report active, as before
+            }
           } else if (!identity.isCustodial) {
             // Non-custodial: check if OAuth session exists in Redis
             try {
