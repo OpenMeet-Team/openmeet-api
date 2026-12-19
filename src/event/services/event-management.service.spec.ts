@@ -407,7 +407,7 @@ describe('EventManagementService', () => {
           status: EventStatus.Published,
           categories: [],
           timeZone: 'UTC',
-        } as CreateEventDto,
+        } as unknown as CreateEventDto,
         mockUser.id,
       );
 
@@ -417,6 +417,46 @@ describe('EventManagementService', () => {
         'test-tenant',
         { session: checked },
       );
+    });
+
+    it('should run the pre-flight before saving a public event created as cancelled', async () => {
+      // The publisher writes cancelled public events too, so a refused
+      // password must stop this one before the save as well.
+      const publisher = service[
+        'atprotoPublisherService'
+      ] as jest.Mocked<AtprotoPublisherService>;
+      const order: string[] = [];
+      publisher.ensurePublishingCapability.mockImplementationOnce(() => {
+        order.push('check');
+        return Promise.resolve(null);
+      });
+      const cancelledEvent = {
+        ...findOneMockEventEntity,
+        visibility: EventVisibility.Public,
+        status: EventStatus.Cancelled,
+        sourceType: null,
+      } as EventEntity;
+      jest.spyOn(mockRepository, 'save').mockImplementation(() => {
+        order.push('save');
+        return Promise.resolve(cancelledEvent);
+      });
+      jest.spyOn(mockRepository, 'findOne').mockResolvedValue(cancelledEvent);
+
+      await service.create(
+        {
+          name: 'Cancelled Event',
+          description: 'Cancelled Event Description',
+          startDate: new Date(),
+          type: EventType.InPerson,
+          visibility: EventVisibility.Public,
+          status: EventStatus.Cancelled,
+          categories: [],
+          timeZone: 'UTC',
+        } as unknown as CreateEventDto,
+        mockUser.id,
+      );
+
+      expect(order.slice(0, 2)).toEqual(['check', 'save']);
     });
 
     it('should NOT auto-RSVP the creator as Host attendee', async () => {

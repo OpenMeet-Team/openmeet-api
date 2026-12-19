@@ -48,7 +48,10 @@ import { GroupMemberQueryService } from '../../group-member/group-member-query.s
 import { GroupRole } from '../../core/constants/constant';
 import { EventQueryService } from '../services/event-query.service';
 import { BLUESKY_COLLECTIONS } from '../../bluesky/BlueskyTypes';
-import { AtprotoPublisherService } from '../../atproto-publisher/atproto-publisher.service';
+import {
+  AtprotoPublisherService,
+  PUBLISHABLE_EVENT_STATUSES,
+} from '../../atproto-publisher/atproto-publisher.service';
 import { markAtprotoSynced } from '../../atproto-publisher/atproto-sync.utils';
 import { SyncAtprotoResponseDto } from '../dto/sync-atproto-response.dto';
 import { TID } from '@atproto/common-web';
@@ -391,9 +394,11 @@ export class EventManagementService {
     } else {
       // For non-Bluesky events, pre-flight check for AT Protocol publishing
       // If this is a public event, ensure we can publish BEFORE creating in DB
+      // The same statuses the publisher writes (a public event created as
+      // cancelled is published too), so none is saved before the check
       const isPublicEvent =
         eventData.visibility === EventVisibility.Public &&
-        eventData.status === EventStatus.Published &&
+        PUBLISHABLE_EVENT_STATUSES.has(eventData.status as EventStatus) &&
         !createEventDto.sourceType;
 
       if (isPublicEvent && user) {

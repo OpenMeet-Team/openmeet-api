@@ -41,7 +41,7 @@ const PUBLISHABLE_ATTENDEE_STATUSES = new Set([
 ]);
 
 // Event statuses that should be published (Published and Cancelled are both valid)
-const PUBLISHABLE_EVENT_STATUSES = new Set([
+export const PUBLISHABLE_EVENT_STATUSES: ReadonlySet<EventStatus> = new Set([
   EventStatus.Published,
   EventStatus.Cancelled,
 ]);
@@ -408,7 +408,7 @@ export class AtprotoPublisherService {
       publishedRecord = result.record;
     } catch (error) {
       // Handle swapRecord conflict (InvalidSwap). The PDS rejects an
-      // optimistic-concurrency mismatch with XRPC error code 'InvalidSwap' —
+      // optimistic-concurrency mismatch with XRPC error code 'InvalidSwap' â€”
       // match on that code, it is the only reliable signal. @atproto maps the
       // HTTP 409 to ResponseType.InvalidRequest (400), so `.status === 409`
       // never holds, and the human message is 'Record was at <cid>' (no
