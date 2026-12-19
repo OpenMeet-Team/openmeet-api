@@ -18,6 +18,7 @@ import { Logger } from '@nestjs/common';
 import { Agent } from '@atproto/api';
 import { SessionUnavailableError } from '../pds/pds.errors';
 import { PublishResult } from './interfaces/publish-result.interface';
+import { TenantConnectionService } from '../tenant/tenant.service';
 
 // Mock Agent
 const mockAgent = {
@@ -130,6 +131,14 @@ describe('AtprotoPublisherService', () => {
         { provide: BlueskyService, useValue: blueskyService },
         { provide: BlueskyRsvpService, useValue: blueskyRsvpService },
         { provide: AtprotoIdentityService, useValue: atprotoIdentityService },
+        {
+          provide: TenantConnectionService,
+          useValue: { getTenantConnection: jest.fn() },
+        },
+        {
+          provide: 'PROM_METRIC_ATPROTO_UNPUBLISH_TOTAL',
+          useValue: { inc: jest.fn() },
+        },
       ],
     }).compile();
 

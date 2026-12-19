@@ -2705,6 +2705,31 @@ describe('EventManagementService', () => {
       expect(mockRepository.update).not.toHaveBeenCalled();
     });
 
+    it('should report a record taken down by publish rule v2 as deleted', async () => {
+      const eventToSync = {
+        ...findOneMockEventEntity,
+        id: 1006,
+        slug: 'members-only-event',
+        user: { id: mockUser.id } as UserEntity,
+      } as EventEntity;
+
+      await service['initializeRepository']();
+      mockRepository.findOne.mockResolvedValue(eventToSync);
+
+      mockAtprotoPublisherService.publishEvent.mockResolvedValue({
+        action: 'unpublished',
+      });
+
+      const result = await service.syncAtproto(
+        'members-only-event',
+        mockUser.id,
+      );
+
+      expect(result.action).toBe('deleted');
+      // The publisher already cleared the atproto fields; nothing is re-marked
+      expect(mockRepository.update).not.toHaveBeenCalled();
+    });
+
     it('should map pending action to skipped', async () => {
       const eventToSync = {
         ...findOneMockEventEntity,
