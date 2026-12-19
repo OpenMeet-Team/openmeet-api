@@ -110,6 +110,8 @@ describe('AtprotoPublisherService', () => {
     pdsSessionService = {
       getSessionForUser: jest.fn(),
       checkHeldAccountSession: jest.fn().mockResolvedValue(null),
+      // The identity the checked session was issued for, unless a test changes it
+      currentDidForUser: jest.fn().mockResolvedValue('did:plc:testuser123'),
     } as unknown as jest.Mocked<PdsSessionService>;
 
     blueskyService = {
@@ -311,6 +313,40 @@ describe('AtprotoPublisherService', () => {
         expect.any(String),
         tenantId,
         mockSessionResult.agent,
+      );
+    });
+
+    it('should not use the checked session once the organizer has linked a different account', async () => {
+      const event = createMockEvent();
+      atprotoIdentityService.ensureIdentityForUser.mockResolvedValue({
+        id: 2,
+        userUlid: 'user-ulid-123',
+        did: 'did:plc:newaccount',
+      } as UserAtprotoIdentityEntity);
+      const newSession = {
+        ...mockSessionResult,
+        did: 'did:plc:newaccount',
+        source: 'oauth',
+      } as SessionResult;
+      pdsSessionService.getSessionForUser.mockResolvedValue(newSession);
+      blueskyService.createEventRecord.mockResolvedValue({
+        rkey: 'test-rkey-123',
+        cid: 'bafyreimockcid',
+        record: { name: 'Test Event' },
+      });
+
+      const result = await service.publishEvent(event, tenantId, {
+        session: mockSessionResult,
+      });
+
+      expect(result.action).toBe('published');
+      expect(pdsSessionService.getSessionForUser).toHaveBeenCalled();
+      expect(blueskyService.createEventRecord).toHaveBeenCalledWith(
+        event,
+        'did:plc:newaccount',
+        expect.any(String),
+        tenantId,
+        newSession.agent,
       );
     });
 
@@ -1081,6 +1117,50 @@ describe('AtprotoPublisherService', () => {
         mockSessionResult.did,
         tenantId,
         mockSessionResult.agent,
+      );
+    });
+  });
+
+  describe('publishRsvp after the member linked a different account', () => {
+    it('should not use the checked session, and should write with the new account', async () => {
+      const event = createMockEvent({
+        atprotoUri:
+          'at://did:plc:organizer/community.lexicon.calendar.event/event-rkey',
+      });
+      const attendee = createMockAttendee({
+        status: EventAttendeeStatus.Confirmed,
+        event,
+      });
+      pdsSessionService.currentDidForUser.mockResolvedValue(
+        'did:plc:newaccount',
+      );
+      const newSession = {
+        ...mockSessionResult,
+        did: 'did:plc:newaccount',
+        source: 'oauth',
+      } as SessionResult;
+      pdsSessionService.getSessionForUser.mockResolvedValue(newSession);
+      blueskyRsvpService.createRsvp.mockResolvedValue({
+        success: true,
+        rsvpUri:
+          'at://did:plc:newaccount/community.lexicon.calendar.rsvp/rsvp-rkey',
+        rsvpCid: 'bafyreicid123',
+      });
+
+      const result = await service.publishRsvp(
+        attendee,
+        tenantId,
+        mockSessionResult,
+      );
+
+      expect(result.action).toBe('published');
+      expect(pdsSessionService.getSessionForUser).toHaveBeenCalled();
+      expect(blueskyRsvpService.createRsvp).toHaveBeenCalledWith(
+        event,
+        'going',
+        'did:plc:newaccount',
+        tenantId,
+        newSession.agent,
       );
     });
   });

@@ -243,6 +243,30 @@ export class AtprotoPublisherService {
   }
 
   /**
+   * The session to write a record with: the one checked before the save, if
+   * it is for the identity the user has now, else a new lookup. The user may
+   * have linked a different account between the check and the write; the
+   * checked session would then write to the account they just left.
+   */
+  private async sessionForWrite(
+    tenantId: string,
+    userUlid: string,
+    currentDid: string | null | undefined,
+    checkedSession?: SessionResult,
+  ): Promise<SessionResult | null> {
+    if (checkedSession && checkedSession.did === currentDid) {
+      return checkedSession;
+    }
+    if (checkedSession) {
+      this.logger.warn(
+        `User ${userUlid} changed AT Protocol account after the pre-save check (${checkedSession.did} to ${currentDid ?? 'none'}); not using the checked session`,
+        { tenantId },
+      );
+    }
+    return this.pdsSessionService.getSessionForUser(tenantId, userUlid);
+  }
+
+  /**
    * Check if an RSVP should be published to AT Protocol.
    *
    * Criteria:
@@ -367,9 +391,12 @@ export class AtprotoPublisherService {
     try {
       // The session checked before the save, if any: a second login could
       // be refused after the event was saved.
-      session =
-        checkedSession ??
-        (await this.pdsSessionService.getSessionForUser(tenantId, userUlid));
+      session = await this.sessionForWrite(
+        tenantId,
+        userUlid,
+        identity.did,
+        checkedSession,
+      );
     } catch (error) {
       if (error instanceof SessionUnavailableError) {
         this.logger.warn(
@@ -408,7 +435,7 @@ export class AtprotoPublisherService {
       publishedRecord = result.record;
     } catch (error) {
       // Handle swapRecord conflict (InvalidSwap). The PDS rejects an
-      // optimistic-concurrency mismatch with XRPC error code 'InvalidSwap' â€”
+      // optimistic-concurrency mismatch with XRPC error code 'InvalidSwap' —
       // match on that code, it is the only reliable signal. @atproto maps the
       // HTTP 409 to ResponseType.InvalidRequest (400), so `.status === 409`
       // never holds, and the human message is 'Record was at <cid>' (no
@@ -584,9 +611,14 @@ export class AtprotoPublisherService {
     try {
       // The session checked before the save, if any: a second login could
       // be refused after the RSVP was saved.
-      session =
-        checkedSession ??
-        (await this.pdsSessionService.getSessionForUser(tenantId, userUlid));
+      session = await this.sessionForWrite(
+        tenantId,
+        userUlid,
+        checkedSession
+          ? await this.pdsSessionService.currentDidForUser(tenantId, userUlid)
+          : null,
+        checkedSession,
+      );
     } catch (error) {
       if (error instanceof SessionUnavailableError) {
         this.logger.warn(

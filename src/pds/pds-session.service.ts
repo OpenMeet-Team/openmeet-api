@@ -134,6 +134,20 @@ export class PdsSessionService {
   }
 
   /**
+   * The DID of the user's AT Protocol identity now, or null if they have none.
+   */
+  async currentDidForUser(
+    tenantId: string,
+    userUlid: string,
+  ): Promise<string | null> {
+    const identity = await this.userAtprotoIdentityService.findByUserUlid(
+      tenantId,
+      userUlid,
+    );
+    return identity?.did ?? null;
+  }
+
+  /**
    * Get an authenticated session for a user by their DID.
    *
    * @param tenantId - The tenant ID
