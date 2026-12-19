@@ -323,8 +323,10 @@ describe('AtprotoPublisherService', () => {
         userUlid: 'user-ulid-123',
         did: 'did:plc:newaccount',
       } as UserAtprotoIdentityEntity);
+      // Its own agent, so the write is shown to use the new session's
       const newSession = {
         ...mockSessionResult,
+        agent: { did: 'did:plc:newaccount' } as unknown as Agent,
         did: 'did:plc:newaccount',
         source: 'oauth',
       } as SessionResult;
@@ -1134,8 +1136,10 @@ describe('AtprotoPublisherService', () => {
       pdsSessionService.currentDidForUser.mockResolvedValue(
         'did:plc:newaccount',
       );
+      // Its own agent, so the write is shown to use the new session's
       const newSession = {
         ...mockSessionResult,
+        agent: { did: 'did:plc:newaccount' } as unknown as Agent,
         did: 'did:plc:newaccount',
         source: 'oauth',
       } as SessionResult;
