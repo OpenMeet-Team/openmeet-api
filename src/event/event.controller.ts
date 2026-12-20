@@ -238,7 +238,9 @@ export class EventController {
   //   context: 'user',
   //   permissions: [UserPermission.AttendEvents],
   // })
-  @Public()
+  // Not @Public(): attending needs a signed-in user. A missing, bad or
+  // expired token gets 401, which the web app answers by refreshing and
+  // retrying. Signed-out RSVPs go through POST /auth/quick-rsvp.
   @UseGuards(JWTAuthGuard, PermissionsGuard)
   @Post(':slug/attend')
   @ApiOperation({ summary: 'Attending an event' })

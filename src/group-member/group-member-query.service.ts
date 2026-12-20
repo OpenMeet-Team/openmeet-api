@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   ForbiddenException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { TenantConnectionService } from '../tenant/tenant.service';
@@ -245,6 +246,11 @@ export class GroupMemberQueryService {
     groupId: number,
     tenantId: string,
   ): Promise<any> {
+    // Fail closed: the lookup below needs the caller's id, so refuse a
+    // missing one before any read or write.
+    if (!userId) {
+      throw new UnauthorizedException('Sign in to leave this group');
+    }
     const groupMemberRepository =
       await this.getTenantSpecificRepository(tenantId);
     const groupMember = await groupMemberRepository.findOne({

@@ -218,7 +218,8 @@ export class GroupController {
   // DEPRECATED: Group discussions endpoint removed
   // Events are handling Matrix chats correctly - groups will be adapted later
 
-  @Public()
+  // Join and leave are not @Public(): both act on the caller's own
+  // membership, so a missing, bad or expired token gets 401.
   @UseGuards(JWTAuthGuard)
   @Post(':slug/join')
   @ApiOperation({ summary: 'Joining a group through link' })
@@ -226,7 +227,6 @@ export class GroupController {
     return this.groupService.joinGroup(slug, user.id);
   }
 
-  @Public()
   @UseGuards(JWTAuthGuard)
   @Delete(':slug/leave')
   @ApiOperation({ summary: 'Leave a group' })
