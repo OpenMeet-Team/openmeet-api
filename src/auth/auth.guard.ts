@@ -74,7 +74,12 @@ export class JWTAuthGuard extends PassportAuthGuard('jwt') {
       throw new UnauthorizedException(err?.message || 'Invalid token');
     }
 
-    request.user = user || null;
-    return user as TUser;
+    // On a public route a token that fails verification (bad signature,
+    // malformed, expired) arrives here as user === false with no err.
+    // @nestjs/passport writes the return value to request.user, so return
+    // null, never false: the caller is anonymous, never a half-set user.
+    const authenticatedUser = user || null;
+    request.user = authenticatedUser;
+    return authenticatedUser as TUser;
   }
 }

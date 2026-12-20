@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { TenantConnectionService } from '../../tenant/tenant.service';
 import { CategoryService } from '../../category/category.service';
@@ -637,6 +637,37 @@ describe('EventManagementService', () => {
   });
 
   describe('attendEvent', () => {
+    // A missing user id must stop before any lookup.
+    it.each([undefined, null, 0])(
+      'should refuse to attend with no user id (%p) and look nothing up',
+      async (userId) => {
+        jest.spyOn(service, 'attendEvent').mockRestore();
+        const mockUserService = service[
+          'userService'
+        ] as jest.Mocked<UserService>;
+        const mockEventAttendeeService = service[
+          'eventAttendeeService'
+        ] as jest.Mocked<EventAttendeeService>;
+        mockRepository.findOne.mockClear();
+        mockUserService.getUserById.mockClear();
+        mockEventAttendeeService.create.mockClear();
+
+        await expect(
+          service.attendEvent(
+            'an-event',
+            userId as unknown as number,
+            {
+              status: EventAttendeeStatus.Confirmed,
+            } as any,
+          ),
+        ).rejects.toThrow(UnauthorizedException);
+
+        expect(mockRepository.findOne).not.toHaveBeenCalled();
+        expect(mockUserService.getUserById).not.toHaveBeenCalled();
+        expect(mockEventAttendeeService.create).not.toHaveBeenCalled();
+      },
+    );
+
     it('should attend an event', async () => {
       const targetEvent = findOneMockEventEntity;
       const currentMockEventAttendee =

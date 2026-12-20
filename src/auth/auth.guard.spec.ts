@@ -1,7 +1,7 @@
 // api/src/auth/tests/auth.guard.spec.ts
 import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { TokenExpiredError } from '@nestjs/jwt';
+import { JsonWebTokenError, TokenExpiredError } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { JWTAuthGuard } from './auth.guard';
 import { AuthGuard } from '@nestjs/passport';
@@ -193,7 +193,53 @@ describe('JWTAuthGuard', () => {
       );
     });
 
-    it('should clear auth and return null for public routes with invalid token', () => {
+    // passport-jwt reports a bad or expired token as fail, which reaches
+    // handleRequest as (null, false, info), not as an error. @nestjs/passport
+    // stores the return value in request.user, so it must be null, not false.
+    it.each([
+      ['an invalid token', new JsonWebTokenError('invalid signature')],
+      ['an expired token', new TokenExpiredError('jwt expired', new Date())],
+      ['no bearer token', new Error('No auth token')],
+    ])(
+      'should return null, never false, for public routes with %s',
+      (_name, info) => {
+        const request = {
+          headers: { authorization: 'Bearer bad-token' },
+          user: undefined as unknown,
+        };
+        const context = {
+          ...mockContext,
+          switchToHttp: () => ({
+            getRequest: () => request,
+          }),
+        } as ExecutionContext;
+
+        jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(true);
+
+        const result = guard.handleRequest(null, false, info, context);
+
+        expect(result).toBeNull();
+        expect(request.user).toBeNull();
+      },
+    );
+
+    it.each([
+      ['an invalid token', new JsonWebTokenError('invalid signature')],
+      ['an expired token', new TokenExpiredError('jwt expired', new Date())],
+    ])(
+      'should throw for protected routes with %s as passport reports it',
+      (_name, info) => {
+        jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(false);
+
+        expect(() =>
+          guard.handleRequest(null, false, info, mockContext),
+        ).toThrow(UnauthorizedException);
+      },
+    );
+
+    // An error from the strategy itself (validate() throws, e.g. a payload
+    // with no user id) arrives as err.
+    it('should clear auth and return null for public routes when the strategy errors', () => {
       const request = {
         headers: { authorization: 'Bearer invalid-token' },
         user: null,

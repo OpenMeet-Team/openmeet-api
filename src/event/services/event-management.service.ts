@@ -8,6 +8,7 @@ import {
   forwardRef,
   BadRequestException,
   ForbiddenException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Repository } from 'typeorm';
@@ -1626,6 +1627,12 @@ export class EventManagementService {
     userId: number,
     createEventAttendeeDto: CreateEventAttendeeDto,
   ) {
+    // Fail closed: the lookups below need the caller's id, so refuse a
+    // missing one before any read or write.
+    if (!userId) {
+      throw new UnauthorizedException('Sign in to attend this event');
+    }
+
     await this.initializeRepository();
 
     this.logger.debug(

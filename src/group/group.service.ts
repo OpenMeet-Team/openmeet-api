@@ -9,6 +9,7 @@ import {
   ConflictException,
   Logger,
   forwardRef,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { REQUEST } from '@nestjs/core';
@@ -1010,6 +1011,10 @@ export class GroupService {
   }
 
   async joinGroup(slug: string, userId: number) {
+    // Fail closed: refuse a missing user id before any read or write.
+    if (!userId) {
+      throw new UnauthorizedException('Sign in to join this group');
+    }
     await this.getTenantSpecificGroupRepository();
     const groupEntity = await this.getGroupBySlug(slug);
     const userEntity = await this.userService.getUserById(userId);
@@ -1061,6 +1066,10 @@ export class GroupService {
   }
 
   async leaveGroup(slug: string, userId: number) {
+    // Fail closed: refuse a missing user id before any read or write.
+    if (!userId) {
+      throw new UnauthorizedException('Sign in to leave this group');
+    }
     await this.getTenantSpecificGroupRepository();
     const group = await this.getGroupBySlug(slug);
     return await this.groupMemberService.leaveGroup(userId, group.id);
