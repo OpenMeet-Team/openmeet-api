@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { UnauthorizedException } from '@nestjs/common';
 import { GroupService } from './group.service';
 import { TenantConnectionService } from '../tenant/tenant.service';
 import { CategoryService } from '../category/category.service';
@@ -604,6 +605,58 @@ describe('GroupService', () => {
         .mockResolvedValue(mockGroupMember as GroupMemberEntity);
       const result = await service.joinGroup(mockGroup.slug, mockUser.id);
       expect(result).toEqual(mockGroupMember);
+    });
+
+    // A missing user id must stop join before any lookup.
+    it.each([undefined, null, 0])(
+      'should refuse to join with no user id (%p) and add nobody',
+      async (userId) => {
+        const getUserById = jest.spyOn(service['userService'], 'getUserById');
+        const createGroupMember = jest.spyOn(
+          service['groupMemberService'],
+          'createGroupMember',
+        );
+        getUserById.mockClear();
+        createGroupMember.mockClear();
+
+        await expect(
+          service.joinGroup(mockGroup.slug, userId as unknown as number),
+        ).rejects.toThrow(UnauthorizedException);
+
+        expect(getUserById).not.toHaveBeenCalled();
+        expect(createGroupMember).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('leaveGroup', () => {
+    // A missing user id must stop leave before any lookup.
+    it.each([undefined, null, 0])(
+      'should refuse to leave with no user id (%p) and remove nobody',
+      async (userId) => {
+        const leaveGroup = jest.spyOn(
+          service['groupMemberService'],
+          'leaveGroup',
+        );
+        leaveGroup.mockClear();
+
+        await expect(
+          service.leaveGroup(mockGroup.slug, userId as unknown as number),
+        ).rejects.toThrow(UnauthorizedException);
+
+        expect(leaveGroup).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should leave a group as the given user', async () => {
+      const leaveGroup = jest
+        .spyOn(service['groupMemberService'], 'leaveGroup')
+        .mockResolvedValue(mockGroupMember as GroupMemberEntity);
+      leaveGroup.mockClear();
+
+      await service.leaveGroup(mockGroup.slug, mockUser.id);
+
+      expect(leaveGroup).toHaveBeenCalledWith(mockUser.id, mockGroup.id);
     });
   });
 
