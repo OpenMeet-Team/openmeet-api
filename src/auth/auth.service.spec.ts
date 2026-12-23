@@ -48,6 +48,7 @@ describe('AuthService', () => {
   };
 
   const mockUserService = {
+    applyConfirmedEmail: jest.fn(),
     findById: jest.fn(),
     findByEmail: jest.fn(),
     findOrCreateUser: jest.fn(),
@@ -56,6 +57,7 @@ describe('AuthService', () => {
   };
 
   const mockJwtService = {
+    verifyAsync: jest.fn(),
     signAsync: jest.fn(),
     decode: jest
       .fn()
@@ -190,6 +192,30 @@ describe('AuthService', () => {
     }).compile();
 
     authService = module.get<AuthService>(AuthService);
+  });
+
+  describe('confirmNewEmail', () => {
+    it('should apply only the signed change to the specified member', async () => {
+      mockJwtService.verifyAsync.mockResolvedValueOnce({
+        confirmEmailUserId: 7,
+        newEmail: 'new@example.org',
+      });
+      await authService.confirmNewEmail('signed');
+      expect(mockUserService.applyConfirmedEmail).toHaveBeenCalledWith(
+        7,
+        'new@example.org',
+      );
+    });
+
+    it('should reject registration tokens without a new address', async () => {
+      mockJwtService.verifyAsync.mockResolvedValueOnce({
+        confirmEmailUserId: 7,
+      });
+      await expect(
+        authService.confirmNewEmail('registration'),
+      ).rejects.toMatchObject({ status: 422 });
+      expect(mockUserService.applyConfirmedEmail).not.toHaveBeenCalled();
+    });
   });
 
   describe('refreshToken', () => {

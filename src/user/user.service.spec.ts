@@ -135,6 +135,92 @@ describe('UserService', () => {
     userService = await module.resolve<UserService>(UserService);
   });
 
+  describe('applyConfirmedEmail', () => {
+    const email = 'new@example.org';
+    const held = {
+      did: 'did:plc:held',
+      isCustodial: true,
+      pdsCredentials: 'encrypted',
+      pdsUrl: 'https://pds-dev.openmeet.net',
+    };
+    let pds: jest.Mocked<PdsAccountService>;
+    const update = jest.fn();
+    const findOne = jest.fn();
+    beforeEach(() => {
+      jest.clearAllMocks();
+      pds = module.get(PdsAccountService);
+      const repo = {
+        findOne: jest.fn().mockResolvedValue({ id: 7, ulid: 'member' }),
+        update,
+      };
+      const manager = { getRepository: () => repo, findOne };
+      mockTenantConnectionService.getTenantConnection.mockResolvedValueOnce({
+        getRepository: () => ({ findOne: jest.fn().mockResolvedValue(null) }),
+        transaction: (run) => run(manager),
+      });
+      jest.spyOn(userService, 'findById').mockResolvedValue(mockUser);
+      findOne.mockResolvedValue(held);
+    });
+
+    it('should update the held DID after reserving the local address', async () => {
+      await userService.applyConfirmedEmail(7, email);
+      expect(update).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ email }),
+      );
+      expect(findOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ where: { userUlid: 'member' } }),
+      );
+      expect(pds.adminUpdateAccountEmail).toHaveBeenCalledWith(held.did, email);
+      expect(update.mock.invocationCallOrder[0]).toBeLessThan(
+        pds.adminUpdateAccountEmail.mock.invocationCallOrder[0],
+      );
+    });
+
+    it.each([
+      null,
+      { ...held, isCustodial: false },
+      { ...held, takeOwnershipStatus: 'confirmed' },
+      { ...held, pdsCredentials: null },
+      { ...held, pdsUrl: 'https://external.example' },
+    ])('should leave unmanaged identity %p alone', async (identity) => {
+      findOne.mockResolvedValue(identity);
+      await userService.applyConfirmedEmail(7, email);
+      expect(update).toHaveBeenCalled();
+      expect(pds.adminUpdateAccountEmail).not.toHaveBeenCalled();
+    });
+
+    it.each(['pending', 'ambiguous'])(
+      'should defer during a %s ownership transfer',
+      async (takeOwnershipStatus) => {
+        findOne.mockResolvedValue({ ...held, takeOwnershipStatus });
+        await expect(
+          userService.applyConfirmedEmail(7, email),
+        ).rejects.toMatchObject({ status: 503 });
+        expect(pds.adminUpdateAccountEmail).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should reject the transaction without emitting success if the PDS refuses', async () => {
+      pds.adminUpdateAccountEmail.mockRejectedValueOnce(
+        new Error('unavailable'),
+      );
+      await expect(
+        userService.applyConfirmedEmail(7, email),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(module.get(EventEmitter2).emit).not.toHaveBeenCalled();
+    });
+
+    it('should never write to the PDS if the local address is taken', async () => {
+      update.mockRejectedValueOnce(new Error('unique constraint'));
+      await expect(userService.applyConfirmedEmail(7, email)).rejects.toThrow(
+        'unique constraint',
+      );
+      expect(pds.adminUpdateAccountEmail).not.toHaveBeenCalled();
+    });
+  });
+
   describe('create', () => {
     it('should create a user', async () => {
       jest.spyOn(userService, 'create').mockResolvedValue(mockUser);

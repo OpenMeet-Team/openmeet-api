@@ -541,21 +541,13 @@ export class AuthService {
       });
     }
 
-    const user = await this.userService.findById(userId);
-
-    if (!user) {
-      throw new NotFoundException({
-        status: HttpStatus.NOT_FOUND,
-        error: `notFound`,
+    if (!newEmail || !userId) {
+      throw new UnprocessableEntityException({
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        errors: { hash: 'invalidHash' },
       });
     }
-
-    user.email = newEmail;
-    user.status = {
-      id: StatusEnum.active,
-    } as StatusEntity;
-
-    await this.userService.update(user.id, user);
+    await this.userService.applyConfirmedEmail(userId, newEmail);
   }
 
   async forgotPassword(email: string): Promise<void> {
