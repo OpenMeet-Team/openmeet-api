@@ -1,5 +1,6 @@
 import {
   HttpStatus,
+  ServiceUnavailableException,
   Injectable,
   UnprocessableEntityException,
   Scope,
@@ -20,6 +21,7 @@ import { TenantConnectionService } from '../tenant/tenant.service';
 import { REQUEST } from '@nestjs/core';
 import { User } from './domain/user';
 import { DataSource, IsNull, Repository } from 'typeorm';
+import { UserAtprotoIdentityEntity } from '../user-atproto-identity/infrastructure/persistence/relational/entities/user-atproto-identity.entity';
 import { UserEntity } from './infrastructure/persistence/relational/entities/user.entity';
 import { EventEntity } from '../event/infrastructure/persistence/relational/entities/event.entity';
 import { GroupEntity } from '../group/infrastructure/persistence/relational/entities/group.entity';
@@ -87,6 +89,62 @@ export class UserService {
       dataSource.getRepository(UserPermissionEntity);
     this.groupRepository = dataSource.getRepository(GroupEntity);
     this.eventRepository = dataSource.getRepository(EventEntity);
+  }
+
+  async applyConfirmedEmail(id: User['id'], email: string): Promise<void> {
+    const tenantId = this.request?.tenantId;
+    const owner = await this.findByEmail(email, tenantId);
+    if (owner && owner.id !== id) {
+      throw new UnprocessableEntityException({
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        errors: { email: 'emailAlreadyExists' },
+      });
+    }
+
+    // Reserve the unique address first. A PDS rejection rolls back the
+    // local change so the member can retry the confirmation link.
+    await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(UserEntity);
+      const user = await repo.findOne({
+        where: { id },
+        select: { id: true, ulid: true },
+        lock: { mode: 'pessimistic_write' },
+        loadEagerRelations: false,
+      });
+      if (!user) throw new NotFoundException('notFound');
+      await repo.update(id, { email, status: { id: StatusEnum.active } });
+
+      if (!user.ulid) return;
+      const identity = await manager.findOne(UserAtprotoIdentityEntity, {
+        where: { userUlid: user.ulid },
+        lock: { mode: 'pessimistic_read' },
+        loadEagerRelations: false,
+      });
+      if (!identity?.isCustodial || !identity.pdsCredentials || !identity.did)
+        return;
+      // A password reset may have succeeded before custody was cleared.
+      if (identity.takeOwnershipStatus === 'confirmed') return;
+      if (identity.takeOwnershipStatus)
+        throw new ServiceUnavailableException('pdsOwnershipUnresolved');
+      const url = this.pdsAccountService.getConfiguredPdsUrl();
+      if (!url) throw new ServiceUnavailableException('pdsUnavailable');
+      if (identity.pdsUrl !== url) return;
+      try {
+        await this.pdsAccountService.adminUpdateAccountEmail(
+          identity.did,
+          email,
+        );
+      } catch {
+        this.logger.warn('Failed to sync confirmed email to PDS', {
+          userId: id,
+        });
+        throw new ServiceUnavailableException('pdsEmailSyncFailed');
+      }
+    });
+
+    const updated = await this.findById(id, tenantId);
+    this.eventEmitter.emit('user.updated', updated);
+    this.auditLogger.log('user updated', { user: updated });
   }
 
   private async syncEmailToPds(
