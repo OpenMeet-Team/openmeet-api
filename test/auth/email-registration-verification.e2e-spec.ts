@@ -1,5 +1,10 @@
 import request from 'supertest';
-import { TESTING_APP_URL, TESTING_TENANT_ID } from '../utils/constants';
+import {
+  TESTING_APP_URL,
+  TESTING_OTHER_TENANT_ID,
+  TESTING_TENANT_ID,
+  TESTING_USER_EMAIL,
+} from '../utils/constants';
 import { mailDevService } from '../utils/maildev-service';
 import { EmailVerificationTestHelpers } from '../utils/email-verification-helpers';
 
@@ -175,6 +180,69 @@ describe('Email Registration Verification (e2e)', () => {
 
       // ASSERT: Error indicates code doesn't match
       expect(response.body.errors.code).toMatch(/invalid|code/i);
+    });
+  });
+
+  describe('Tenant binding', () => {
+    // The fields a client sees, without the timestamp
+    const errorShape = (body: any) => ({
+      statusCode: body.statusCode,
+      message: body.message,
+      errors: body.errors,
+    });
+
+    it('should refuse a code issued in another tenant, with the same error as a wrong code', async () => {
+      // The seeded test user exists in both tenants under the same email
+      // and, since both tenants are seeded alike, the same id.
+      const email = TESTING_USER_EMAIL;
+      const codesMailed = async () =>
+        (await mailDevService.getEmailsByRecipient(email))
+          .map((mail) =>
+            EmailVerificationTestHelpers.extractVerificationCode(mail),
+          )
+          .filter((mailed): mailed is string => mailed !== null);
+
+      // A code the other tenant has just mailed: one not in the mailbox before.
+      const newCode = async (): Promise<string> => {
+        const before = await codesMailed();
+        await request(app)
+          .post('/api/v1/auth/request-login-code')
+          .set('x-tenant-id', TESTING_OTHER_TENANT_ID)
+          .send({ email })
+          .expect(200);
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const fresh = (await codesMailed()).find((c) => !before.includes(c));
+          if (fresh) return fresh;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+        throw new Error('No new sign-in code was mailed');
+      };
+      const code = await newCode();
+
+      const wrongCode = await request(app)
+        .post('/api/v1/auth/verify-email-code')
+        .set('x-tenant-id', TESTING_TENANT_ID)
+        .send({ email, code: '000000' })
+        .expect(422);
+
+      const crossTenant = await request(app)
+        .post('/api/v1/auth/verify-email-code')
+        .set('x-tenant-id', TESTING_TENANT_ID)
+        .send({ email, code })
+        .expect(422);
+
+      expect(crossTenant.body.token).toBeUndefined();
+      expect(errorShape(crossTenant.body)).toEqual(errorShape(wrongCode.body));
+
+      // A code got the same way signs in where it was issued, so the refusal
+      // above is about the tenant and not a bad code. It has to be a second
+      // one: any attempt with the right email uses a code up.
+      const ownTenant = await request(app)
+        .post('/api/v1/auth/verify-email-code')
+        .set('x-tenant-id', TESTING_OTHER_TENANT_ID)
+        .send({ email, code: await newCode() })
+        .expect(200);
+      expect(ownTenant.body.token).toBeDefined();
     });
   });
 });
