@@ -4,7 +4,10 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { UserService } from '../user/user.service';
 import { SessionService } from '../session/session.service';
-import { UnauthorizedException } from '@nestjs/common';
+import {
+  UnauthorizedException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { GroupService } from '../group/group.service';
 import { MailService } from '../mail/mail.service';
 import { RoleService } from '../role/role.service';
@@ -1985,6 +1988,7 @@ describe('AuthService', () => {
       // Arrange
       mockEmailVerificationCodeService.validateCode.mockResolvedValue({
         userId: mockEmailUser.id,
+        tenantId: 'test-tenant',
         email: 'verify@example.com',
       });
       mockUserService.findById.mockResolvedValue(mockEmailUser);
@@ -2042,6 +2046,7 @@ describe('AuthService', () => {
       };
       mockEmailVerificationCodeService.validateCode.mockResolvedValue({
         userId: alreadyActiveUser.id,
+        tenantId: 'test-tenant',
         email: 'verify@example.com',
       });
       mockUserService.findById.mockResolvedValue(alreadyActiveUser);
@@ -2071,6 +2076,7 @@ describe('AuthService', () => {
       // Arrange
       mockEmailVerificationCodeService.validateCode.mockResolvedValue({
         userId: mockEmailUser.id,
+        tenantId: 'test-tenant',
         email: 'verify@example.com',
       });
       mockUserService.findById.mockResolvedValue(mockEmailUser);
@@ -2092,6 +2098,156 @@ describe('AuthService', () => {
       expect(result).toHaveProperty('token');
       expect(result).toHaveProperty('user');
       expect(mockUserAtprotoIdentityService.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('verifyEmailCode - a code signs in only the user it was issued to', () => {
+    const email = 'verify@example.com';
+
+    const userInRequestTenant = {
+      id: 51,
+      ulid: '01HXY1234567890VERIFYUSR',
+      email,
+      firstName: 'Verify',
+      lastName: 'User',
+      provider: AuthProvidersEnum.email,
+      isShadowAccount: false,
+      role: { id: 2, name: 'user' },
+      slug: 'verify-user',
+      status: { id: 1, name: 'inactive' }, // StatusEnum.inactive
+    };
+
+    // Resolves to the error verifyEmailCode was refused with; fails the test
+    // if it was accepted.
+    const refusalOf = (promise: Promise<unknown>): Promise<any> =>
+      promise.then(
+        () => {
+          throw new Error('expected verifyEmailCode to refuse the code');
+        },
+        (error) => error,
+      );
+
+    const wrongCodeRefusal = async () => {
+      mockEmailVerificationCodeService.validateCode.mockResolvedValueOnce(null);
+      return refusalOf(
+        authService.verifyEmailCode({ code: '000000', email }, 'tenant-b'),
+      );
+    };
+
+    beforeEach(() => {
+      mockJwtService.signAsync.mockResolvedValue('mock-jwt-token');
+      mockConfigService.getOrThrow.mockReturnValue('15m');
+      mockConfigService.get.mockReturnValue(undefined);
+      mockUserService.findById.mockResolvedValue(userInRequestTenant);
+      mockUserService.update.mockResolvedValue({
+        ...userInRequestTenant,
+        status: { id: 2, name: 'active' },
+      });
+      mockUserService.findByEmail.mockResolvedValue({
+        ...userInRequestTenant,
+        status: { id: 2, name: 'active' },
+      });
+      mockUserAtprotoIdentityService.findByUserUlid.mockResolvedValue({
+        id: 1,
+        userUlid: userInRequestTenant.ulid,
+        did: 'did:plc:existingverifydid',
+        handle: 'existing-verify.opnmt.me',
+        pdsUrl: 'https://pds.openmeet.net',
+        isCustodial: true,
+      });
+    });
+
+    it('should refuse a code issued in another tenant, with the same error as a wrong code', async () => {
+      const wrongCode = await wrongCodeRefusal();
+      jest.clearAllMocks();
+
+      mockEmailVerificationCodeService.validateCode.mockResolvedValueOnce({
+        userId: userInRequestTenant.id,
+        tenantId: 'tenant-a',
+        email,
+        createdAt: Date.now(),
+      });
+      const crossTenant = await refusalOf(
+        authService.verifyEmailCode({ code: '123456', email }, 'tenant-b'),
+      );
+
+      expect(crossTenant).toBeInstanceOf(UnprocessableEntityException);
+      expect(crossTenant.getResponse()).toEqual(wrongCode.getResponse());
+      // Nothing in the request's tenant is read, activated or signed in
+      expect(mockUserService.findById).not.toHaveBeenCalled();
+      expect(mockUserService.update).not.toHaveBeenCalled();
+      expect(mockSessionService.create).not.toHaveBeenCalled();
+      expect(mockJwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    it("should look the user up in the request's tenant", async () => {
+      mockEmailVerificationCodeService.validateCode.mockResolvedValueOnce({
+        userId: userInRequestTenant.id,
+        tenantId: 'tenant-b',
+        email,
+        createdAt: Date.now(),
+      });
+
+      const result = await authService.verifyEmailCode(
+        { code: '123456', email },
+        'tenant-b',
+      );
+
+      expect(result).toHaveProperty('token');
+      expect(mockUserService.findById).toHaveBeenCalledWith(
+        userInRequestTenant.id,
+        'tenant-b',
+      );
+      expect(mockSessionService.create).toHaveBeenCalledWith(
+        expect.anything(),
+        'tenant-b',
+      );
+    });
+
+    it('should refuse the code when the user found does not have the submitted email', async () => {
+      const wrongCode = await wrongCodeRefusal();
+      jest.clearAllMocks();
+
+      mockEmailVerificationCodeService.validateCode.mockResolvedValueOnce({
+        userId: userInRequestTenant.id,
+        tenantId: 'tenant-b',
+        email,
+        createdAt: Date.now(),
+      });
+      mockUserService.findById.mockResolvedValueOnce({
+        ...userInRequestTenant,
+        email: 'someone-else@example.com',
+      });
+
+      const mismatch = await refusalOf(
+        authService.verifyEmailCode({ code: '123456', email }, 'tenant-b'),
+      );
+
+      expect(mismatch).toBeInstanceOf(UnprocessableEntityException);
+      expect(mismatch.getResponse()).toEqual(wrongCode.getResponse());
+      expect(mockUserService.update).not.toHaveBeenCalled();
+      expect(mockSessionService.create).not.toHaveBeenCalled();
+      expect(mockJwtService.signAsync).not.toHaveBeenCalled();
+    });
+
+    it("should match the user's email without regard to case", async () => {
+      mockEmailVerificationCodeService.validateCode.mockResolvedValueOnce({
+        userId: userInRequestTenant.id,
+        tenantId: 'tenant-b',
+        email,
+        createdAt: Date.now(),
+      });
+      mockUserService.findById.mockResolvedValueOnce({
+        ...userInRequestTenant,
+        email: 'Verify@Example.com',
+      });
+
+      const result = await authService.verifyEmailCode(
+        { code: '123456', email },
+        'tenant-b',
+      );
+
+      expect(result).toHaveProperty('token');
     });
   });
 

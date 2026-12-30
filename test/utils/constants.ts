@@ -1,4 +1,8 @@
 export const TESTING_TENANT_ID = process.env.TEST_TENANT_ID as string;
+// A second tenant seeded like TEST_TENANT_ID (env-example-relational-ci
+// configures ciTenantA and ciTenantB), for checks that cross tenants.
+export const TESTING_OTHER_TENANT_ID =
+  process.env.TEST_OTHER_TENANT_ID || 'ciTenantA';
 export const TESTING_ADMIN_EMAIL = process.env.ADMIN_EMAIL as string;
 export const TESTING_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD as string;
 export const TESTING_ADMIN_ID = 1;
