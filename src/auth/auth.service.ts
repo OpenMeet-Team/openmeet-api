@@ -476,27 +476,48 @@ export class AuthService {
     };
   }
 
-  async confirmEmail(hash: string): Promise<void> {
-    let userId: User['id'];
-
-    try {
-      const jwtData = await this.jwtService.verifyAsync<{
-        confirmEmailUserId: User['id'];
-      }>(hash, {
-        secret: this.configService.getOrThrow('auth.confirmEmailSecret', {
-          infer: true,
-        }),
-      });
-
-      userId = jwtData.confirmEmailUserId;
-    } catch {
-      throw new UnprocessableEntityException({
+  /**
+   * Read the signed payload of an emailed link. Every tenant's links are signed
+   * with the same secrets, and user ids repeat across tenants, so a link counts
+   * only in the tenant that sent it.
+   */
+  private async readEmailedLink<T extends object>(
+    hash: string,
+    secretKey: 'auth.confirmEmailSecret' | 'auth.forgotSecret',
+    tenantId: string,
+  ): Promise<T> {
+    const invalidHash = () =>
+      new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
         errors: {
           hash: `invalidHash`,
         },
       });
+
+    let payload: T & { tenantId?: string };
+    try {
+      payload = await this.jwtService.verifyAsync<T & { tenantId?: string }>(
+        hash,
+        { secret: this.configService.getOrThrow(secretKey, { infer: true }) },
+      );
+    } catch {
+      throw invalidHash();
     }
+
+    if (!payload.tenantId || payload.tenantId !== tenantId) {
+      this.logger.warn(
+        `Refused an emailed link: sent for tenant ${payload.tenantId}, request is for tenant ${tenantId}`,
+      );
+      throw invalidHash();
+    }
+
+    return payload;
+  }
+
+  async confirmEmail(hash: string, tenantId: string): Promise<void> {
+    const { confirmEmailUserId: userId } = await this.readEmailedLink<{
+      confirmEmailUserId: User['id'];
+    }>(hash, 'auth.confirmEmailSecret', tenantId);
 
     const user = await this.userService.findById(userId);
     if (
@@ -516,30 +537,12 @@ export class AuthService {
     await this.userService.update(user.id, user);
   }
 
-  async confirmNewEmail(hash: string): Promise<void> {
-    let userId: User['id'];
-    let newEmail: User['email'];
-
-    try {
-      const jwtData = await this.jwtService.verifyAsync<{
+  async confirmNewEmail(hash: string, tenantId: string): Promise<void> {
+    const { confirmEmailUserId: userId, newEmail } =
+      await this.readEmailedLink<{
         confirmEmailUserId: User['id'];
         newEmail: User['email'];
-      }>(hash, {
-        secret: this.configService.getOrThrow('auth.confirmEmailSecret', {
-          infer: true,
-        }),
-      });
-
-      userId = jwtData.confirmEmailUserId;
-      newEmail = jwtData.newEmail;
-    } catch {
-      throw new UnprocessableEntityException({
-        status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          hash: `invalidHash`,
-        },
-      });
-    }
+      }>(hash, 'auth.confirmEmailSecret', tenantId);
 
     if (!newEmail || !userId) {
       throw new UnprocessableEntityException({
@@ -550,7 +553,7 @@ export class AuthService {
     await this.userService.applyConfirmedEmail(userId, newEmail);
   }
 
-  async forgotPassword(email: string): Promise<void> {
+  async forgotPassword(email: string, tenantId: string): Promise<void> {
     const user = await this.userService.findByEmail(email);
 
     if (!user) {
@@ -571,6 +574,7 @@ export class AuthService {
     const hash = await this.jwtService.signAsync(
       {
         forgotUserId: user.id,
+        tenantId,
       },
       {
         secret: this.configService.getOrThrow('auth.forgotSecret', {
@@ -589,27 +593,14 @@ export class AuthService {
     });
   }
 
-  async resetPassword(hash: string, password: string): Promise<void> {
-    let userId: User['id'];
-
-    try {
-      const jwtData = await this.jwtService.verifyAsync<{
-        forgotUserId: User['id'];
-      }>(hash, {
-        secret: this.configService.getOrThrow('auth.forgotSecret', {
-          infer: true,
-        }),
-      });
-
-      userId = jwtData.forgotUserId;
-    } catch {
-      throw new UnprocessableEntityException({
-        status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          hash: `invalidHash`,
-        },
-      });
-    }
+  async resetPassword(
+    hash: string,
+    password: string,
+    tenantId: string,
+  ): Promise<void> {
+    const { forgotUserId: userId } = await this.readEmailedLink<{
+      forgotUserId: User['id'];
+    }>(hash, 'auth.forgotSecret', tenantId);
 
     const user = await this.userService.findById(userId);
 
@@ -851,6 +842,7 @@ export class AuthService {
         {
           confirmEmailUserId: currentUser.id,
           newEmail: userDto.email,
+          tenantId: userJwtPayload.tenantId,
         },
         {
           secret: this.configService.getOrThrow('auth.confirmEmailSecret', {

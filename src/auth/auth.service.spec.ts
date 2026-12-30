@@ -26,6 +26,9 @@ import { BlueskyIdentityService } from '../bluesky/bluesky-identity.service';
 import { BlueskyService } from '../bluesky/bluesky.service';
 import { PdsApiError } from '../pds/pds.errors';
 import { ElastiCacheService } from '../elasticache/elasticache.service';
+import { StatusEnum } from '../status/status.enum';
+import { JwtPayloadType } from './strategies/types/jwt-payload.type';
+import { AuthUpdateDto } from './dto/auth-update.dto';
 
 // Mock bcryptjs for password validation tests
 jest.mock('bcryptjs', () => ({
@@ -199,8 +202,9 @@ describe('AuthService', () => {
       mockJwtService.verifyAsync.mockResolvedValueOnce({
         confirmEmailUserId: 7,
         newEmail: 'new@example.org',
+        tenantId: 'test-tenant',
       });
-      await authService.confirmNewEmail('signed');
+      await authService.confirmNewEmail('signed', 'test-tenant');
       expect(mockUserService.applyConfirmedEmail).toHaveBeenCalledWith(
         7,
         'new@example.org',
@@ -210,10 +214,135 @@ describe('AuthService', () => {
     it('should reject registration tokens without a new address', async () => {
       mockJwtService.verifyAsync.mockResolvedValueOnce({
         confirmEmailUserId: 7,
+        tenantId: 'test-tenant',
       });
       await expect(
-        authService.confirmNewEmail('registration'),
+        authService.confirmNewEmail('registration', 'test-tenant'),
       ).rejects.toMatchObject({ status: 422 });
+      expect(mockUserService.applyConfirmedEmail).not.toHaveBeenCalled();
+    });
+  });
+
+  // Real signing and verifying, so the links are the ones the service makes.
+  describe('emailed links and tenants', () => {
+    const TENANT = 'test-tenant';
+    const OTHER_TENANT = 'another-tenant';
+    const realJwt = new JwtService({});
+    const invalidHash = {
+      status: 422,
+      response: { errors: { hash: 'invalidHash' } },
+    };
+    const user = () => ({
+      id: 7,
+      email: 'old@example.org',
+      status: { id: StatusEnum.active },
+    });
+    const forgotPassword = jest.fn();
+    const confirmNewEmail = jest.fn();
+    const deleteByUserId = jest.fn();
+
+    beforeEach(() => {
+      Object.assign(mockMailService, { forgotPassword, confirmNewEmail });
+      Object.assign(mockSessionService, { deleteByUserId });
+      mockJwtService.signAsync.mockImplementation((payload, options) =>
+        realJwt.signAsync(payload, options),
+      );
+      mockJwtService.verifyAsync.mockImplementation((hash, options) =>
+        realJwt.verifyAsync(hash, options),
+      );
+      mockConfigService.getOrThrow.mockImplementation((key: string) =>
+        key.endsWith('Expires') ? '30m' : `secret-for-${key}`,
+      );
+    });
+
+    afterEach(() => {
+      mockJwtService.signAsync.mockReset();
+      mockJwtService.verifyAsync.mockReset();
+      mockConfigService.getOrThrow.mockReset();
+      mockUserService.findById.mockReset();
+      mockUserService.findByEmail.mockReset();
+    });
+
+    // A link signed with the right secret, as older versions made it or not.
+    const signLink = (payload: object, key: string) =>
+      realJwt.sign(payload, { secret: `secret-for-${key}`, expiresIn: '30m' });
+
+    it('should reset a password only in the tenant that sent the link', async () => {
+      mockUserService.findByEmail.mockResolvedValue(user());
+      mockUserService.findById.mockResolvedValue(user());
+      await authService.forgotPassword('old@example.org', TENANT);
+      const { hash } = forgotPassword.mock.calls[0][0].data;
+
+      await expect(
+        authService.resetPassword(hash, 'new-password', OTHER_TENANT),
+      ).rejects.toMatchObject(invalidHash);
+      expect(mockUserService.update).not.toHaveBeenCalled();
+      expect(deleteByUserId).not.toHaveBeenCalled();
+
+      await authService.resetPassword(hash, 'new-password', TENANT);
+      expect(mockUserService.update).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ password: 'new-password' }),
+      );
+    });
+
+    it('should change an email address only in the tenant that sent the link', async () => {
+      mockUserService.findById.mockResolvedValue(user());
+      mockUserService.findByEmail.mockResolvedValue(null);
+      await authService.update(
+        { id: 7, tenantId: TENANT } as JwtPayloadType,
+        { email: 'new@example.org' } as AuthUpdateDto,
+      );
+      const { hash } = confirmNewEmail.mock.calls[0][0].data;
+
+      await expect(
+        authService.confirmNewEmail(hash, OTHER_TENANT),
+      ).rejects.toMatchObject(invalidHash);
+      expect(mockUserService.applyConfirmedEmail).not.toHaveBeenCalled();
+
+      await authService.confirmNewEmail(hash, TENANT);
+      expect(mockUserService.applyConfirmedEmail).toHaveBeenCalledWith(
+        7,
+        'new@example.org',
+      );
+    });
+
+    it('should activate an account only in the tenant the link names', async () => {
+      mockUserService.findById.mockResolvedValue({
+        ...user(),
+        status: { id: StatusEnum.inactive },
+      });
+      const hash = signLink(
+        { confirmEmailUserId: 7, tenantId: TENANT },
+        'auth.confirmEmailSecret',
+      );
+
+      await expect(
+        authService.confirmEmail(hash, OTHER_TENANT),
+      ).rejects.toMatchObject(invalidHash);
+      expect(mockUserService.update).not.toHaveBeenCalled();
+
+      await authService.confirmEmail(hash, TENANT);
+      expect(mockUserService.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('should refuse a link that names no tenant', async () => {
+      const reset = signLink({ forgotUserId: 7 }, 'auth.forgotSecret');
+      const confirm = signLink(
+        { confirmEmailUserId: 7, newEmail: 'new@example.org' },
+        'auth.confirmEmailSecret',
+      );
+
+      await expect(
+        authService.resetPassword(reset, 'new-password', TENANT),
+      ).rejects.toMatchObject(invalidHash);
+      await expect(
+        authService.confirmNewEmail(confirm, TENANT),
+      ).rejects.toMatchObject(invalidHash);
+      await expect(
+        authService.confirmEmail(confirm, TENANT),
+      ).rejects.toMatchObject(invalidHash);
+      expect(mockUserService.update).not.toHaveBeenCalled();
       expect(mockUserService.applyConfirmedEmail).not.toHaveBeenCalled();
     });
   });
