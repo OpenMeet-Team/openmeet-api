@@ -116,16 +116,20 @@ export class AuthController {
     type: void 0,
   })
   @HttpCode(HttpStatus.NO_CONTENT)
-  public confirmEmail(@Body() confirmEmailDto: AuthConfirmEmailDto) {
-    return this.service.confirmEmail(confirmEmailDto.hash);
+  public confirmEmail(
+    @Body() confirmEmailDto: AuthConfirmEmailDto,
+    @Request() request,
+  ) {
+    return this.service.confirmEmail(confirmEmailDto.hash, request.tenantId);
   }
 
   @Post('email/confirm/new')
   @HttpCode(HttpStatus.NO_CONTENT)
   async confirmNewEmail(
     @Body() confirmEmailDto: AuthConfirmEmailDto,
+    @Request() request,
   ): Promise<void> {
-    return this.service.confirmNewEmail(confirmEmailDto.hash);
+    return this.service.confirmNewEmail(confirmEmailDto.hash, request.tenantId);
   }
 
   @Post('forgot/password')
@@ -133,8 +137,14 @@ export class AuthController {
     type: void 0,
   })
   @HttpCode(HttpStatus.NO_CONTENT)
-  public forgotPassword(@Body() forgotPasswordDto: AuthForgotPasswordDto) {
-    return this.service.forgotPassword(forgotPasswordDto.email);
+  public forgotPassword(
+    @Body() forgotPasswordDto: AuthForgotPasswordDto,
+    @Request() request,
+  ) {
+    return this.service.forgotPassword(
+      forgotPasswordDto.email,
+      request.tenantId,
+    );
   }
 
   @Post('reset/password')
@@ -142,10 +152,14 @@ export class AuthController {
     type: void 0,
   })
   @HttpCode(HttpStatus.NO_CONTENT)
-  public resetPassword(@Body() resetPasswordDto: AuthResetPasswordDto) {
+  public resetPassword(
+    @Body() resetPasswordDto: AuthResetPasswordDto,
+    @Request() request,
+  ) {
     return this.service.resetPassword(
       resetPasswordDto.hash,
       resetPasswordDto.password,
+      request.tenantId,
     );
   }
 
