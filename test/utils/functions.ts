@@ -342,6 +342,7 @@ async function createTestUser(
   return {
     id: verifyResponse.body.user.id,
     token: verifyResponse.body.token,
+    refreshToken: verifyResponse.body.refreshToken,
     slug: verifyResponse.body.user.slug,
     user: verifyResponse.body.user,
     email: verifyResponse.body.user.email || email.toLowerCase(), // fallback to the email we used to register
