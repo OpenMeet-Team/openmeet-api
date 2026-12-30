@@ -1363,8 +1363,20 @@ export class AuthService {
       throw new UnprocessableEntityException(VERIFICATION_ERROR);
     }
 
+    // A code is accepted only in the tenant that issued it.
+    if (verificationData.tenantId !== tenantId) {
+      this.logger.warn('Email verification code used in another tenant', {
+        tenantId,
+        codeTenantId: verificationData.tenantId,
+      });
+      throw new UnprocessableEntityException(VERIFICATION_ERROR);
+    }
+
     // 2. Get user
-    let user = await this.userService.findById(verificationData.userId);
+    let user = await this.userService.findById(
+      verificationData.userId,
+      tenantId,
+    );
     if (!user || !user.role) {
       // Log for debugging but show same error to user
       this.logger.error(
@@ -1373,13 +1385,26 @@ export class AuthService {
       throw new UnprocessableEntityException(VERIFICATION_ERROR);
     }
 
+    // The code was sent to the submitted email; it must still be this user's.
+    if (user.email?.toLowerCase() !== dto.email.toLowerCase()) {
+      this.logger.warn('Email verification code email does not match user', {
+        tenantId,
+        userId: user.id,
+      });
+      throw new UnprocessableEntityException(VERIFICATION_ERROR);
+    }
+
     // 3. If user is inactive, activate them (email verification complete)
     if (user.status?.id === StatusEnum.inactive) {
-      await this.userService.update(user.id, {
-        status: { id: StatusEnum.active },
-      });
+      await this.userService.update(
+        user.id,
+        {
+          status: { id: StatusEnum.active },
+        },
+        tenantId,
+      );
       // Reload user to get updated data with all fields
-      user = await this.userService.findByEmail(dto.email);
+      user = await this.userService.findByEmail(dto.email, tenantId);
       if (!user) {
         // Log for debugging but show same error to user
         this.logger.error(`User disappeared during activation: ${dto.email}`);
