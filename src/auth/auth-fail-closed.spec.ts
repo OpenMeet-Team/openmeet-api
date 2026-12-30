@@ -40,6 +40,8 @@ import { VisibilityGuard } from '../shared/guard/visibility.guard';
 const SECRET = 'unit-test-secret-not-a-real-one';
 const OTHER_SECRET = 'some-other-secret';
 const USER_ID = 42;
+const TENANT_ID = 'synthetic-tenant';
+const OTHER_TENANT_ID = 'another-synthetic-tenant';
 
 @Controller('probe')
 @UseGuards(JWTAuthGuard)
@@ -69,7 +71,7 @@ const claims = {
   role: { id: 2 },
   slug: 'synthetic-user',
   sessionId: 'synthetic-session',
-  tenantId: 'synthetic-tenant',
+  tenantId: TENANT_ID,
 };
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -82,6 +84,8 @@ const validHeader = () =>
 const failingAuth = (): AuthCase[] => {
   const claimsWithoutId: Partial<typeof claims> = { ...claims };
   delete claimsWithoutId.id;
+  const claimsWithoutTenant: Partial<typeof claims> = { ...claims };
+  delete claimsWithoutTenant.tenantId;
   return [
     ['no Authorization header', undefined],
     ['Bearer garbage', 'Bearer garbage'],
@@ -102,6 +106,17 @@ const failingAuth = (): AuthCase[] => {
     [
       'right secret but no user id',
       `Bearer ${jwt.sign(claimsWithoutId, { secret: SECRET, expiresIn: '15m' })}`,
+    ],
+    [
+      'valid token of another tenant',
+      `Bearer ${jwt.sign(
+        { ...claims, tenantId: OTHER_TENANT_ID },
+        { secret: SECRET, expiresIn: '15m' },
+      )}`,
+    ],
+    [
+      'right secret but no tenant',
+      `Bearer ${jwt.sign(claimsWithoutTenant, { secret: SECRET, expiresIn: '15m' })}`,
     ],
   ];
 };
@@ -154,6 +169,12 @@ describe('Fail-closed sign-in through passport', () => {
       .compile();
 
     app = moduleRef.createNestApplication({ logger: false });
+    // TenantGuard is global in the real app and sets this before any sign-in
+    // check; here the header is taken as it is.
+    app.use((req: any, _res: unknown, next: () => void) => {
+      req.tenantId = req.headers['x-tenant-id'];
+      next();
+    });
     await app.init();
   });
 
@@ -169,8 +190,12 @@ describe('Fail-closed sign-in through passport', () => {
     method: 'get' | 'post' | 'delete',
     path: string,
     header: string | undefined,
+    tenantId: string | undefined = TENANT_ID,
   ) {
     const req = request(app.getHttpServer())[method](path);
+    if (tenantId) {
+      req.set('x-tenant-id', tenantId);
+    }
     if (header !== undefined) {
       req.set('Authorization', header);
     }
@@ -208,6 +233,28 @@ describe('Fail-closed sign-in through passport', () => {
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ user: 'signed-in', id: USER_ID });
       }
+    });
+
+    it('should not sign in a valid token on a request for another tenant', async () => {
+      const header = validHeader();
+
+      const open = await send('get', '/probe/public', header, OTHER_TENANT_ID);
+      expect(open.status).toBe(200);
+      expect(open.body).toEqual({ user: 'null' });
+
+      const closed = await send(
+        'get',
+        '/probe/protected',
+        header,
+        OTHER_TENANT_ID,
+      );
+      expect(closed.status).toBe(401);
+      expect(JSON.stringify(closed.body)).not.toContain(TENANT_ID);
+    });
+
+    it('should not sign in a valid token on a request with no tenant', async () => {
+      const res = await send('get', '/probe/protected', validHeader(), '');
+      expect(res.status).toBe(401);
     });
   });
 
